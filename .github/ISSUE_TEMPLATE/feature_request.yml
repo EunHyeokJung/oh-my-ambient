@@ -1,0 +1,31 @@
+name: Feature request
+description: Propose a focused improvement or widget.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Explain the user need before describing a solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the interaction, supported sizes, and important states.
+    validations:
+      required: true
+  - type: textarea
+    id: data
+    attributes:
+      label: Data, permissions, and network access
+      description: List any external provider, account, macOS permission, storage, or polling requirement.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and the roadmap.
+          required: true
