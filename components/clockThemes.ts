@@ -55,34 +55,34 @@ export type ClockLayout = AnalogClockLayout | DigitalClockLayout;
 export type ClockThemePreset = {
   id: ClockThemeId;
   name: string;
-  description: string;
+  nameKo: string;
   layout: ClockLayout;
 };
 
 export const ANALOG_CLOCK_THEMES: ReadonlyArray<ClockThemePreset> = [
-  { id: "analog-classic", name: "Classic Numeral", description: "12개 숫자와 분 눈금", layout: "numeral" },
-  { id: "analog-midnight", name: "Minimal", description: "숫자 없는 얇은 인덱스", layout: "minimal" },
-  { id: "analog-ivory", name: "Roman", description: "로마 숫자 이중 다이얼", layout: "roman" },
-  { id: "analog-forest", name: "Bauhaus", description: "기하학 색면과 굵은 숫자", layout: "bauhaus" },
-  { id: "analog-solar", name: "Explorer", description: "3·6·9와 삼각 인덱스", layout: "explorer" },
-  { id: "analog-neon", name: "Orbit", description: "점 인덱스와 궤도 링", layout: "orbit" },
-  { id: "analog-studio", name: "Sector", description: "동심원과 정밀 분 트랙", layout: "sector" },
-  { id: "analog-ocean", name: "California", description: "로마·아라비아 혼합 문자판", layout: "california" },
-  { id: "analog-rose", name: "Art Deco", description: "팔각 다이얼과 장식형 인덱스", layout: "art-deco" },
-  { id: "analog-mono", name: "Square", description: "둥근 사각 프레임 시계", layout: "square" },
+  { id: "analog-classic", name: "Classic Numeral", nameKo: "클래식", layout: "numeral" },
+  { id: "analog-midnight", name: "Minimal", nameKo: "미니멀", layout: "minimal" },
+  { id: "analog-ivory", name: "Roman", nameKo: "로마", layout: "roman" },
+  { id: "analog-forest", name: "Bauhaus", nameKo: "바우하우스", layout: "bauhaus" },
+  { id: "analog-solar", name: "Explorer", nameKo: "익스플로러", layout: "explorer" },
+  { id: "analog-neon", name: "Orbit", nameKo: "오빗", layout: "orbit" },
+  { id: "analog-studio", name: "Sector", nameKo: "섹터", layout: "sector" },
+  { id: "analog-ocean", name: "California", nameKo: "캘리포니아", layout: "california" },
+  { id: "analog-rose", name: "Art Deco", nameKo: "아르데코", layout: "art-deco" },
+  { id: "analog-mono", name: "Square", nameKo: "스퀘어", layout: "square" },
 ];
 
 export const DIGITAL_CLOCK_THEMES: ReadonlyArray<ClockThemePreset> = [
-  { id: "digital-clean", name: "Stacked", description: "날짜·시간·지역의 수직 구성", layout: "stacked" },
-  { id: "digital-midnight", name: "Split", description: "시와 분을 나눈 듀얼 패널", layout: "split" },
-  { id: "digital-terminal", name: "Terminal", description: "명령줄 형태의 시스템 시계", layout: "terminal" },
-  { id: "digital-flip", name: "Flip Board", description: "네 장의 기계식 플립 카드", layout: "flip" },
-  { id: "digital-ivory", name: "Editorial", description: "세리프 숫자와 편집 디자인", layout: "editorial" },
-  { id: "digital-neon", name: "Outline", description: "윤곽선 숫자와 네온 초 표시", layout: "outline" },
-  { id: "digital-glass", name: "Radial", description: "초 진행 링을 결합한 원형 시계", layout: "radial" },
-  { id: "digital-amber", name: "Instrument", description: "계기판형 시간 데이터 모듈", layout: "instrument" },
-  { id: "digital-mono", name: "Ultra Minimal", description: "시간만 남긴 중앙 정렬", layout: "minimal" },
-  { id: "digital-aurora", name: "Word Clock", description: "시간을 단어 중심으로 표현", layout: "word" },
+  { id: "digital-clean", name: "Stacked", nameKo: "기본", layout: "stacked" },
+  { id: "digital-midnight", name: "Split", nameKo: "분할", layout: "split" },
+  { id: "digital-terminal", name: "Terminal", nameKo: "터미널", layout: "terminal" },
+  { id: "digital-flip", name: "Flip Board", nameKo: "플립", layout: "flip" },
+  { id: "digital-ivory", name: "Editorial", nameKo: "에디토리얼", layout: "editorial" },
+  { id: "digital-neon", name: "Outline", nameKo: "윤곽선", layout: "outline" },
+  { id: "digital-glass", name: "Radial", nameKo: "원형", layout: "radial" },
+  { id: "digital-amber", name: "Instrument", nameKo: "계기판", layout: "instrument" },
+  { id: "digital-mono", name: "Ultra Minimal", nameKo: "미니멀", layout: "minimal" },
+  { id: "digital-aurora", name: "Word Clock", nameKo: "문자", layout: "word" },
 ];
 
 export function isClockWidgetType(type: string): type is ClockWidgetType {

@@ -16,7 +16,7 @@ Oh My Ambient should feel native to a dark macOS desktop: calm, legible, compact
 - Treat every supported size as a complete product state.
 - Keep circular gauges at a 1:1 aspect ratio.
 - Do not add internal page scrolling to a widget.
-- Keep essential values visible at smaller sizes; reduce typography and spacing before hiding requested detail.
+- Keep primary readings and playback actions visible in crowded layouts. Use the temporary expand control to expose details without changing a saved size.
 - Verify `wide`, `compact`, and `mobile` canvas layouts after changing widget dimensions or density.
 
 ## Motion
@@ -25,4 +25,4 @@ Motion should explain a state change or direct manipulation. Prefer short opacit
 
 ## Source of truth
 
-Reusable visual rules live in `app/globals.css`. Component structure and accessibility semantics live in `components/`. Update both the implementation and relevant regression tests when changing established behavior.
+Shared visual rules live in `app/globals.css`. Widget-specific container queries live in `app/widget-sizes.css`. Use `npm run test:ui` to check all 17 widget types, clock and timer styles, both interface languages and 27 frame sizes. Inspect the small, tall and wide cases with real text as well. Component structure and accessibility semantics live in `components/`. Update both the implementation and relevant regression tests when changing established behavior.

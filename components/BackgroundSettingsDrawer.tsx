@@ -1,7 +1,8 @@
 "use client";
 
+import { useDialogFocus } from "./useDialogFocus";
 import {
-  useEffect,
+
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -132,9 +133,7 @@ export function BackgroundSettingsDrawer({ value, onClose, onChange }: {
   const [activeStop, setActiveStop] = useState<GradientStop>("start");
   const draft = sanitizeBackgroundSettings(value);
 
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
+  useDialogFocus(closeRef);
 
   const apply = (next: BackgroundSettings) => onChange(sanitizeBackgroundSettings(next));
 
@@ -147,19 +146,19 @@ export function BackgroundSettingsDrawer({ value, onClose, onChange }: {
     <div className="settings-drawer-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <aside className="widget-settings-drawer background-settings-drawer" role="dialog" aria-modal="true" aria-label={l("Background design settings", "배경 디자인 설정")}>
         <header>
-          <div><h2>{l("Background", "배경 설정")}</h2><p>{l("Choose a preset or fine-tune your own colors.", "프리셋을 선택하거나 원하는 색으로 직접 조정하세요.")}</p></div>
+          <div><h2>{l("Background", "배경 설정")}</h2></div>
           <button ref={closeRef} type="button" className="drawer-close" aria-label={l("Close", "닫기")} onClick={onClose}><CloseGlyph /></button>
         </header>
 
         <div className="background-drawer-preview" style={{ background: backgroundToCSS(draft) }} aria-label={l("Selected background preview", "선택한 배경 미리보기")}>
-          <div className="background-preview-card preview-wide"><span>OH MY AMBIENT</span><strong>26°</strong><i /></div>
+          <div className="background-preview-card preview-wide"><span>{l("Seoul", "서울")}</span><strong>26°</strong><i /></div>
           <div className="background-preview-card"><span>CPU</span><strong>34%</strong></div>
           <div className="background-preview-card"><span>RAM</span><strong>63%</strong></div>
         </div>
 
         <div className="drawer-settings-list background-settings-list">
           <section className="drawer-settings-section">
-            <h3>{l("Background Type", "배경 유형")}</h3>
+            <h3>{l("Background type", "배경 유형")}</h3>
             <div className="background-mode-control segmented-control" role="group" aria-label={l("Background type", "배경 유형")}>
               <button type="button" className={draft.mode === "gradient" ? "selected" : ""} aria-pressed={draft.mode === "gradient"} onClick={() => apply({ ...draft, mode: "gradient" })}>{l("Gradient", "그라데이션")}</button>
               <button type="button" className={draft.mode === "solid" ? "selected" : ""} aria-pressed={draft.mode === "solid"} onClick={() => apply({ ...draft, mode: "solid" })}>{l("Solid", "단색")}</button>
@@ -169,14 +168,14 @@ export function BackgroundSettingsDrawer({ value, onClose, onChange }: {
           {draft.mode === "gradient" ? (
             <>
               <section className="drawer-settings-section">
-                <h3>{l("Gradient Themes", "그라데이션 테마")}</h3>
+                <h3>{l("Gradients", "그라데이션 테마")}</h3>
                 <div className="background-preset-grid gradient-presets">
                   {GRADIENT_PRESETS.map((preset) => {
                     const selected = sameGradient(draft.gradient, preset.value);
                     return (
                       <button type="button" key={preset.id} className={selected ? "selected" : ""} aria-pressed={selected} onClick={() => apply({ ...draft, mode: "gradient", gradient: { ...preset.value } })}>
                         <i style={{ background: backgroundToCSS({ ...draft, mode: "gradient", gradient: preset.value }) }}>{selected && <CheckGlyph />}</i>
-                        <span><strong>{language === "ko" ? ({ forest: "포레스트", midnight: "미드나이트", plum: "플럼", graphite: "그래파이트" } as Record<string, string>)[preset.id] : preset.name}</strong><small>{language === "ko" ? preset.description : ({ forest: "Default theme", midnight: "Deep navy", plum: "Muted purple", graphite: "Neutral charcoal" } as Record<string, string>)[preset.id]}</small></span>
+                        <span><strong>{language === "ko" ? ({ forest: "포레스트", midnight: "미드나이트", plum: "플럼", graphite: "그래파이트" } as Record<string, string>)[preset.id] : preset.name}</strong></span>
                       </button>
                     );
                   })}
@@ -204,7 +203,7 @@ export function BackgroundSettingsDrawer({ value, onClose, onChange }: {
           ) : (
             <>
               <section className="drawer-settings-section">
-                <h3>{l("Solid Themes", "단색 테마")}</h3>
+                <h3>{l("Colors", "단색 테마")}</h3>
                 <div className="background-preset-grid solid-presets">
                   {SOLID_PRESETS.map((preset) => {
                     const selected = draft.solid === preset.value;

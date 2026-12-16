@@ -4,11 +4,9 @@ Describe the user-visible change and why it is needed.
 
 ## Validation
 
-- [ ] `npm run lint`
-- [ ] `npm run typecheck`
-- [ ] `npm test`
-- [ ] `npm run build:local`
-- [ ] `npm run build:agent` when native code or packaging is affected
+- [ ] `npm run check`
+- [ ] `npm run test:ui` for interface changes
+- [ ] `npm run build:app && npm run test:package` for native or packaging changes
 
 ## Risk review
 

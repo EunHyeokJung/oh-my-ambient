@@ -328,7 +328,7 @@ private final class ArtworkResolver {
         let resultLock = NSLock()
         var result: (Data, String)?
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 2.5)
-        request.setValue("OhMyAmbient/0.1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("OhMyAmbient", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { data, response, _ in
             if let data, !data.isEmpty, data.count <= maximumBytes {
                 let mimeType = response?.mimeType ?? "application/octet-stream"
@@ -356,8 +356,8 @@ private struct SystemStatus: Codable {
     let temperature: TemperatureStatus
     let network: NetworkStatus
     let storage: StorageStatus
-    let bluetooth: [BluetoothDeviceStatus]
-    let nowPlaying: NowPlayingStatus
+    var bluetooth: [BluetoothDeviceStatus]
+    var nowPlaying: NowPlayingStatus
 }
 
 private struct StockQuote: Codable {
@@ -384,8 +384,8 @@ private final class CPUReader {
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { buffer in
+                withHostPort { host_statistics($0, HOST_CPU_LOAD_INFO, buffer, &count) }
             }
         }
         guard result == KERN_SUCCESS else { return CPUReading(total: 0, system: 0, user: 0) }
@@ -417,8 +417,8 @@ private final class MemoryReader {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &stats) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { buffer in
+                withHostPort { host_statistics64($0, HOST_VM_INFO64, buffer, &count) }
             }
         }
         guard result == KERN_SUCCESS, total > 0 else {
@@ -488,12 +488,9 @@ private final class GPUReader {
             guard service != 0 else { break }
             defer { IOObjectRelease(service) }
 
-            var unmanagedProperties: Unmanaged<CFMutableDictionary>?
-            guard IORegistryEntryCreateCFProperties(service, &unmanagedProperties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-                  let properties = unmanagedProperties?.takeRetainedValue() as? [String: Any],
-                  let performance = properties["PerformanceStatistics"] as? [String: Any] else {
-                continue
-            }
+            guard let performance = IORegistryEntryCreateCFProperty(
+                service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? [String: Any] else { continue }
 
             for key in ["Device Utilization %", "GPU Activity(%)"] {
                 if let value = performance[key] as? NSNumber {
@@ -836,7 +833,10 @@ private final class BluetoothReader {
 private final class NowPlayingReader {
     private let scriptPath: String?
     private let artworkStore: ArtworkStore
-    private let artworkResolver = ArtworkResolver()
+    // Track metadata stays on the Mac unless the user explicitly enables
+    // remote artwork matching in the launcher's preferences.
+    private let artworkResolver = UserDefaults(suiteName: "com.austinjung.desktop-dashboard")?
+        .bool(forKey: "AllowArtworkLookup") == true ? ArtworkResolver() : nil
     private let artworkQueue = DispatchQueue(label: "desktop-dashboard.artwork", qos: .background)
     private let artworkIdentityLock = NSLock()
     private var lastAvailable: NowPlayingStatus?
@@ -852,69 +852,78 @@ private final class NowPlayingReader {
         self.artworkStore = artworkStore
     }
 
+    private var sampler: PlaybackSampler?
+
+    private func readPayload() -> NowPlayingPayload? {
+        guard let scriptPath else { return nil }
+        do {
+            if sampler?.reusable != true { sampler = try PlaybackSampler(scriptPath: scriptPath) }
+            guard let sampler else { return nil }
+            let payload = try JSONDecoder().decode(NowPlayingPayload.self, from: sampler.read())
+            if !sampler.reusable { self.sampler = nil }
+            return payload
+        } catch {
+            sampler = nil
+            // Preserve one-shot collection if this OS cannot host a pipe-based reader.
+            guard let data = runScript(arguments: ["1"], timeout: 2) else { return nil }
+            return try? JSONDecoder().decode(NowPlayingPayload.self, from: data)
+        }
+    }
+
     func read() -> NowPlayingStatus {
         let updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
-        guard let scriptPath, FileManager.default.fileExists(atPath: scriptPath) else {
+        guard let payload = autoreleasepool(invoking: readPayload) else {
             return stabilizedUnavailable(updatedAt: updatedAt)
         }
-
-        do {
-            guard let data = runScript(arguments: ["1"], timeout: 2),
-                  let payload = try? JSONDecoder().decode(NowPlayingPayload.self, from: data) else {
-                return stabilizedUnavailable(updatedAt: updatedAt)
-            }
-            guard let title = payload.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
-                return stabilizedUnavailable(updatedAt: updatedAt)
-            }
-            let artworkIdentity = [title, payload.artist ?? "", payload.album ?? ""].joined(separator: "\u{1F}")
-            let artworkChanged = artworkIdentity != lastArtworkIdentity
-            if artworkChanged {
-                lastArtworkIdentity = artworkIdentity
-                setDesiredArtworkIdentity(artworkIdentity)
-                artworkStore.clear()
-            }
-            let shouldResolveArtwork = artworkStore.currentURL() == nil &&
-                (artworkChanged || Date().timeIntervalSince(lastArtworkAttempt) >= 60)
-            if shouldResolveArtwork {
-                lastArtworkAttempt = Date()
-                if let encoded = payload.artworkBase64,
-                   encoded.count <= 7_000_000,
-                   let embedded = Data(base64Encoded: encoded),
-                   !embedded.isEmpty {
-                    _ = artworkStore.update(data: embedded, mimeType: payload.artworkMimeType)
-                } else {
-                    let artist = payload.artist
-                    let album = payload.album
-                    artworkQueue.async { [weak self] in
-                        guard let self,
-                              let resolved = self.artworkResolver.resolve(title: title, artist: artist, album: album),
-                              self.isDesiredArtworkIdentity(artworkIdentity) else { return }
-                        _ = self.artworkStore.update(data: resolved.data, mimeType: resolved.mimeType)
-                    }
+        guard let title = payload.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+            return stabilizedUnavailable(updatedAt: updatedAt)
+        }
+        let artworkIdentity = [title, payload.artist ?? "", payload.album ?? ""].joined(separator: "\u{1F}")
+        let artworkChanged = artworkIdentity != lastArtworkIdentity
+        if artworkChanged {
+            lastArtworkIdentity = artworkIdentity
+            setDesiredArtworkIdentity(artworkIdentity)
+            artworkStore.clear()
+        }
+        let shouldResolveArtwork = artworkStore.currentURL() == nil &&
+            (artworkChanged || Date().timeIntervalSince(lastArtworkAttempt) >= 60)
+        if shouldResolveArtwork {
+            lastArtworkAttempt = Date()
+            if let encoded = payload.artworkBase64, encoded.utf8.count <= 7_000_000,
+               let embedded = Data(base64Encoded: encoded), !embedded.isEmpty {
+                _ = artworkStore.update(data: embedded, mimeType: payload.artworkMimeType)
+            } else if let resolver = artworkResolver {
+                let artist = payload.artist
+                let album = payload.album
+                artworkQueue.async { [weak self] in
+                    guard let self,
+                          let resolved = resolver.resolve(title: title, artist: artist, album: album),
+                          self.isDesiredArtworkIdentity(artworkIdentity) else { return }
+                    _ = self.artworkStore.update(data: resolved.data, mimeType: resolved.mimeType)
                 }
             }
-            let previous = lastAvailable?.title == title ? lastAvailable : nil
-            let playing = payload.playbackRate.map { $0 > 0 } ?? previous?.playing ?? false
-            let elapsedFallback = previous.map { status in
-                let advanced = playing ? Double(updatedAt - status.updatedAt) / 1000 : 0
-                return max(0, (status.elapsedTime ?? 0) + advanced)
-            }
-            let value = NowPlayingStatus(
-                available: payload.available || !title.isEmpty,
-                playing: playing,
-                title: payload.title,
-                artist: payload.artist ?? previous?.artist,
-                album: payload.album ?? previous?.album,
-                app: payload.app ?? previous?.app,
-                duration: payload.duration ?? previous?.duration,
-                elapsedTime: payload.elapsedTime ?? elapsedFallback,
-                artworkURL: artworkStore.currentURL(),
-                updatedAt: updatedAt
-            )
-            lastAvailable = value
-            consecutiveMisses = 0
-            return value
         }
+        let previous = lastAvailable?.title == title ? lastAvailable : nil
+        let playing = payload.playbackRate.map { $0 > 0 } ?? previous?.playing ?? false
+        let elapsedFallback = previous.map { status in
+            let advanced = playing ? Double(updatedAt - status.updatedAt) / 1000 : 0
+            return max(0, (status.elapsedTime ?? 0) + advanced)
+        }
+        let value = NowPlayingStatus(
+            available: payload.available || !title.isEmpty,
+            playing: playing,
+            title: payload.title,
+            artist: payload.artist ?? previous?.artist,
+            album: payload.album ?? previous?.album,
+            app: payload.app ?? previous?.app,
+            duration: payload.duration ?? previous?.duration,
+            elapsedTime: payload.elapsedTime ?? elapsedFallback,
+            artworkURL: artworkStore.currentURL(),
+            updatedAt: updatedAt
+        )
+        lastAvailable = value
+        consecutiveMisses = 0
+        return value
     }
 
     func send(command: String) -> Bool {
@@ -1010,9 +1019,9 @@ private final class MetricStore {
     private let lock = NSLock()
     private let cpuReader = CPUReader()
     private let memoryReader = MemoryReader()
-    private let gpuReader = GPUReader()
+    private lazy var gpuReader = GPUReader()
     private let batteryReader = BatteryReader()
-    private let temperatureReader = TemperatureReader()
+    private lazy var temperatureReader = TemperatureReader()
     private let networkReader = NetworkReader()
     private let storageReader = StorageReader()
     private let bluetoothReader = BluetoothReader()
@@ -1021,13 +1030,9 @@ private final class MetricStore {
     private let queue = DispatchQueue(label: "desktop-dashboard.metrics", qos: .utility)
     private let bluetoothQueue = DispatchQueue(label: "desktop-dashboard.bluetooth", qos: .background)
     private let nowPlayingQueue = DispatchQueue(label: "desktop-dashboard.now-playing", qos: .utility)
-    private let activeBluetoothRefreshInterval: TimeInterval = 8
-    private let idleBluetoothRefreshInterval: TimeInterval = 60
-
-    private var lastClientRequest = Date()
-    private var lastBluetoothSample = Date.distantPast
-    private var bluetoothRefreshPending = false
-    private var bluetooth: [BluetoothDeviceStatus] = []
+    private var systemGate = SampleGate(interval: 2)
+    private var musicGate = SampleGate(interval: 1)
+    private var bluetoothGate = SampleGate(interval: 8)
     private var snapshot: SystemStatus
 
     init(nowPlayingScriptPath: String?) {
@@ -1042,12 +1047,14 @@ private final class MetricStore {
             timestamp: Int64(Date().timeIntervalSince1970 * 1000),
             host: host,
             cpu: CPUStatus(usage: 0, systemUsage: 0, userUsage: 0, cores: ProcessInfo.processInfo.processorCount, loadAverage: 0),
-            memory: memoryReader.read(),
-            gpu: gpuReader.read(),
-            battery: batteryReader.read(),
-            temperature: temperatureReader.read(),
-            network: networkReader.read(),
-            storage: storageReader.read(),
+            memory: MemoryStatus(usedBytes: 0, totalBytes: 0, usage: 0, appBytes: 0, wiredBytes: 0,
+                                 compressedBytes: 0, pressureLevel: 0, swapUsedBytes: 0),
+            gpu: GPUStatus(usage: nil, renderUsage: nil, tilerUsage: nil, model: "GPU"),
+            battery: BatteryStatus(percentage: nil, charging: false),
+            temperature: TemperatureStatus(cpuCelsius: nil, gpuCelsius: nil, thermalState: "unknown"),
+            network: NetworkStatus(connected: false, interfaceName: nil, localAddress: nil, downloadBytesPerSecond: 0,
+                                   uploadBytesPerSecond: 0, totalReceivedBytes: 0, totalSentBytes: 0),
+            storage: StorageStatus(usedBytes: 0, totalBytes: 0, freeBytes: 0, usage: 0),
             bluetooth: [],
             nowPlaying: NowPlayingStatus(
                 available: false,
@@ -1064,18 +1071,24 @@ private final class MetricStore {
         )
     }
 
-    func start() {
-        queue.async { [weak self] in self?.sampleAndSchedule() }
-        queueBluetoothRefreshIfNeeded(maxAge: 0)
-        scheduleBluetoothMaintenance()
-        nowPlayingQueue.async { [weak self] in self?.sampleNowPlayingAndSchedule() }
-    }
-
-    func markClientActivity() {
+    func requestSamples(_ sources: StatusSources) {
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
-        lastClientRequest = Date()
+        let system = sources.system && systemGate.begin(at: now)
+        let devices = sources.devices && bluetoothGate.begin(at: now)
+        let music = sources.music && musicGate.begin(at: now)
         lock.unlock()
-        queueBluetoothRefreshIfNeeded(maxAge: activeBluetoothRefreshInterval)
+        if system { queue.async { [weak self] in self?.sampleSystem(sources.metrics) } }
+        if devices { bluetoothQueue.async { [weak self] in self?.sampleBluetoothNow() } }
+        if music {
+            nowPlayingQueue.async { [weak self] in
+                guard let self else { return }
+                self.updateNowPlaying(self.nowPlayingReader.read())
+                self.lock.lock()
+                self.musicGate.finish()
+                self.lock.unlock()
+            }
+        }
     }
 
     func encodedSnapshot() -> Data {
@@ -1128,114 +1141,49 @@ private final class MetricStore {
         return true
     }
 
-    private func clientIsActive() -> Bool {
+    private func sampleSystem(_ metrics: Set<SystemMetric>) {
+        // Only this serial queue updates system fields. Leave Bluetooth and
+        // playback untouched if either finishes while a sensor is being read.
         lock.lock()
-        let active = Date().timeIntervalSince(lastClientRequest) < 12
+        let previous = snapshot
         lock.unlock()
-        return active
-    }
 
-    private func sampleAndSchedule() {
-        let active = clientIsActive()
-        let cpuUsage = cpuReader.read()
-        let memory = memoryReader.read()
-        let gpu = gpuReader.read()
-        let battery = batteryReader.read()
-        let temperature = temperatureReader.read()
-        let network = networkReader.read()
-        let storage = storageReader.read()
-        var averages = [Double](repeating: 0, count: 3)
-        getloadavg(&averages, 3)
+        var cpu = previous.cpu
+        if metrics.contains(.cpu) {
+            let usage = cpuReader.read()
+            var load: Double = 0
+            getloadavg(&load, 1)
+            cpu = CPUStatus(usage: usage.total, systemUsage: usage.system, userUsage: usage.user,
+                            cores: previous.cpu.cores, loadAverage: load)
+        }
+        let memory = metrics.contains(.memory) ? memoryReader.read() : previous.memory
+        let gpu = metrics.contains(.gpu) ? gpuReader.read() : previous.gpu
+        let battery = metrics.contains(.battery) ? batteryReader.read() : previous.battery
+        let temperature = metrics.contains(.temperature) ? temperatureReader.read() : previous.temperature
+        let network = metrics.contains(.network) ? networkReader.read() : previous.network
+        let storage = metrics.contains(.storage) ? storageReader.read() : previous.storage
 
         lock.lock()
         snapshot = SystemStatus(
-            timestamp: Int64(Date().timeIntervalSince1970 * 1000),
-            host: snapshot.host,
-            cpu: CPUStatus(
-                usage: cpuUsage.total,
-                systemUsage: cpuUsage.system,
-                userUsage: cpuUsage.user,
-                cores: ProcessInfo.processInfo.processorCount,
-                loadAverage: averages[0]
-            ),
-            memory: memory,
-            gpu: gpu,
-            battery: battery,
-            temperature: temperature,
-            network: network,
-            storage: storage,
-            bluetooth: bluetooth,
-            nowPlaying: snapshot.nowPlaying
+            timestamp: Int64(Date().timeIntervalSince1970 * 1000), host: previous.host,
+            cpu: cpu, memory: memory, gpu: gpu, battery: battery, temperature: temperature,
+            network: network, storage: storage, bluetooth: snapshot.bluetooth, nowPlaying: snapshot.nowPlaying
         )
+        systemGate.finish()
         lock.unlock()
-
-        let delay: TimeInterval = active ? 2 : 15
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.sampleAndSchedule() }
-    }
-
-    private func queueBluetoothRefreshIfNeeded(maxAge: TimeInterval) {
-        let now = Date()
-        lock.lock()
-        let shouldRefresh = !bluetoothRefreshPending && now.timeIntervalSince(lastBluetoothSample) >= maxAge
-        if shouldRefresh { bluetoothRefreshPending = true }
-        lock.unlock()
-        guard shouldRefresh else { return }
-        bluetoothQueue.async { [weak self] in self?.sampleBluetoothNow() }
     }
 
     private func sampleBluetoothNow() {
         let value = bluetoothReader.read()
         lock.lock()
-        bluetooth = value
-        lastBluetoothSample = Date()
-        bluetoothRefreshPending = false
-        snapshot = SystemStatus(
-            timestamp: snapshot.timestamp,
-            host: snapshot.host,
-            cpu: snapshot.cpu,
-            memory: snapshot.memory,
-            gpu: snapshot.gpu,
-            battery: snapshot.battery,
-            temperature: snapshot.temperature,
-            network: snapshot.network,
-            storage: snapshot.storage,
-            bluetooth: value,
-            nowPlaying: snapshot.nowPlaying
-        )
+        snapshot.bluetooth = value
+        bluetoothGate.finish()
         lock.unlock()
-    }
-
-    private func scheduleBluetoothMaintenance() {
-        bluetoothQueue.asyncAfter(deadline: .now() + idleBluetoothRefreshInterval) { [weak self] in
-            guard let self else { return }
-            self.queueBluetoothRefreshIfNeeded(maxAge: self.idleBluetoothRefreshInterval)
-            self.scheduleBluetoothMaintenance()
-        }
-    }
-
-    private func sampleNowPlayingAndSchedule() {
-        let active = clientIsActive()
-        updateNowPlaying(nowPlayingReader.read())
-
-        let delay: TimeInterval = active ? 1 : 30
-        nowPlayingQueue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.sampleNowPlayingAndSchedule() }
     }
 
     private func updateNowPlaying(_ value: NowPlayingStatus) {
         lock.lock()
-        snapshot = SystemStatus(
-            timestamp: snapshot.timestamp,
-            host: snapshot.host,
-            cpu: snapshot.cpu,
-            memory: snapshot.memory,
-            gpu: snapshot.gpu,
-            battery: snapshot.battery,
-            temperature: snapshot.temperature,
-            network: snapshot.network,
-            storage: snapshot.storage,
-            bluetooth: snapshot.bluetooth,
-            nowPlaying: value
-        )
+        snapshot.nowPlaying = value
         lock.unlock()
     }
 }
@@ -1358,10 +1306,53 @@ private final class StockService {
     }
 }
 
+// Fixed provider and city. No request parameter can change the destination
+// or carry client coordinates. Coalesce duplicate widgets and keep one sample.
+private final class WeatherService {
+    private let endpoint = URL(string: "https://api.open-meteo.com/v1/forecast?latitude=37.5665&longitude=126.9780&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&hourly=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=2&timezone=Asia%2FSeoul")!
+    private var cached: Data?
+    private var nextRefresh = Date.distantPast
+    private let queue = DispatchQueue(label: "desktop-dashboard.weather", qos: .utility)
+    private var waiters: [(Data?) -> Void] = []
+
+    func forecast(completion: @escaping (Data?) -> Void) {
+        queue.async {
+            if Date() < self.nextRefresh {
+                completion(self.cached)
+                return
+            }
+            guard self.waiters.count < 32 else {
+                completion(self.cached)
+                return
+            }
+            self.waiters.append(completion)
+            guard self.waiters.count == 1 else { return }
+            let request = URLRequest(url: self.endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            URLSession.shared.dataTask(with: request) { data, response, _ in
+                self.queue.async {
+                    if let data, data.count < 512_000,
+                       (response as? HTTPURLResponse)?.statusCode == 200,
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       json["current"] != nil, json["hourly"] != nil {
+                        self.cached = data
+                        self.nextRefresh = Date().addingTimeInterval(15 * 60)
+                    } else {
+                        self.nextRefresh = Date().addingTimeInterval(60)
+                    }
+                    let pending = self.waiters
+                    self.waiters.removeAll()
+                    pending.forEach { $0(self.cached) }
+                }
+            }.resume()
+        }
+    }
+}
+
 private final class HTTPServer {
     private let root: URL
     private let metrics: MetricStore
     private let stocks = StockService()
+    private let weather = WeatherService()
     private let appLauncher = AppLauncher()
     private let queue = DispatchQueue(label: "desktop-dashboard.http", qos: .utility)
     private var listener: NWListener?
@@ -1421,7 +1412,11 @@ private final class HTTPServer {
         case "/health":
             send(connection, type: "text/plain; charset=utf-8", body: Data("ok".utf8))
         case "/api/status":
-            metrics.markClientActivity()
+            guard method == "GET", let sources = StatusSources(query) else {
+                send(connection, status: "400 Bad Request", type: "text/plain; charset=utf-8", body: Data("Invalid sample request".utf8))
+                return
+            }
+            metrics.requestSamples(sources)
             send(connection, type: "application/json; charset=utf-8", body: metrics.encodedSnapshot(), cache: "no-store")
         case "/api/artwork":
             guard method == "GET", let artwork = metrics.artworkResponse() else {
@@ -1465,6 +1460,15 @@ private final class HTTPServer {
                 return
             }
             send(connection, status: "202 Accepted", type: "application/json; charset=utf-8", body: Data("{\"ok\":true}".utf8), cache: "no-store")
+        case "/api/weather":
+            guard method == "GET", query.isEmpty else {
+                send(connection, status: "400 Bad Request", type: "application/json", body: Data("{}".utf8))
+                return
+            }
+            weather.forecast { [weak self] data in
+                self?.send(connection, status: data == nil ? "503 Service Unavailable" : "200 OK",
+                           type: "application/json; charset=utf-8", body: data ?? Data("{}".utf8))
+            }
         case "/api/stocks":
             stocks.quotes(symbol: query["symbol"]) { [weak self] data in
                 self?.send(connection, type: "application/json; charset=utf-8", body: data, cache: "no-store")
@@ -1507,7 +1511,7 @@ private final class HTTPServer {
         body: Data,
         cache: String = "no-store"
     ) {
-        let contentSecurityPolicy = "default-src 'self'; connect-src 'self' https://api.open-meteo.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        let contentSecurityPolicy = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: \(cache)\r\nContent-Security-Policy: \(contentSecurityPolicy)\r\nCross-Origin-Resource-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n"
         var response = Data(header.utf8)
         response.append(body)
@@ -1527,7 +1531,6 @@ guard FileManager.default.fileExists(atPath: staticRoot.appendingPathComponent("
 }
 
 private let metrics = MetricStore(nowPlayingScriptPath: nowPlayingScriptPath)
-metrics.start()
 private let server = HTTPServer(root: staticRoot, metrics: metrics)
 do {
     try server.start()

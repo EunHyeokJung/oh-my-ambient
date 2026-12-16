@@ -48,6 +48,8 @@ private struct DashboardSMCKeyData {
 final class DashboardSMCReader {
     private var connection: io_connect_t = 0
     private var missingKeys = Set<String>()
+    // The fixed sensor list bounds this cache. Cache only the format, never a reading.
+    private var formats: [String: (id: UInt32, size: IOByteCount32, type: String)] = [:]
 
     init() {
         var iterator: io_iterator_t = 0
@@ -67,25 +69,31 @@ final class DashboardSMCReader {
         guard connection != 0, key.utf8.count == 4, !missingKeys.contains(key) else { return nil }
         var input = DashboardSMCKeyData()
         var output = DashboardSMCKeyData()
-        input.key = key.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
-        input.data8 = 9
-        guard call(input: &input, output: &output) == KERN_SUCCESS, output.keyInfo.dataSize > 0 else {
-            missingKeys.insert(key)
-            return nil
+        if formats[key] == nil {
+            input.key = key.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
+            input.data8 = 9
+            guard call(input: &input, output: &output) == KERN_SUCCESS, output.keyInfo.dataSize > 0 else {
+                missingKeys.insert(key)
+                return nil
+            }
+            formats[key] = (input.key, output.keyInfo.dataSize, fourCharacterString(output.keyInfo.dataType))
         }
-
-        let size = Int(min(output.keyInfo.dataSize, 32))
-        let type = fourCharacterString(output.keyInfo.dataType)
-        input.keyInfo.dataSize = output.keyInfo.dataSize
+        guard let format = formats[key] else { return nil }
+        let size = Int(min(format.size, 32))
+        input.key = format.id
+        input.keyInfo.dataSize = format.size
         input.data8 = 5
         output = DashboardSMCKeyData()
-        guard call(input: &input, output: &output) == KERN_SUCCESS else { return nil }
+        guard call(input: &input, output: &output) == KERN_SUCCESS, output.result == 0 else {
+            formats.removeValue(forKey: key)
+            return nil
+        }
         var bytes = [UInt8](repeating: 0, count: 32)
         withUnsafeBytes(of: output.bytes) { source in
             bytes.withUnsafeMutableBytes { destination in destination.copyBytes(from: source.prefix(size)) }
         }
         guard bytes.prefix(size).contains(where: { $0 != 0 }) else { return nil }
-        return decode(bytes: bytes, type: type)
+        return decode(bytes: bytes, type: format.type)
     }
 
     private func call(input: inout DashboardSMCKeyData, output: inout DashboardSMCKeyData) -> kern_return_t {

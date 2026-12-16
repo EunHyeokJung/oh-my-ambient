@@ -7,6 +7,8 @@ mkdir -p "$build_dir"
 
 xcrun swiftc \
   -O \
+  -target "$(uname -m)-apple-macosx13.0" \
+  -file-prefix-map "$project_dir=." \
   -whole-module-optimization \
   -framework AppKit \
   -framework Foundation \
@@ -14,6 +16,8 @@ xcrun swiftc \
   -framework Metal \
   -framework Network \
   -framework SystemConfiguration \
+  "$project_dir/native/DesktopDashboardAgent/PlaybackSampler.swift" \
+  "$project_dir/native/DesktopDashboardAgent/Sampling.swift" \
   "$project_dir/native/DesktopDashboardAgent/HTTPPolicy.swift" \
   "$project_dir/native/DesktopDashboardAgent/SMCReader.swift" \
   "$project_dir/native/DesktopDashboardAgent/main.swift" \

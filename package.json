@@ -32,20 +32,25 @@
     "dashboard": "bash scripts/start-dashboard.sh",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test": "npm run build && node --test tests/rendered-html.test.mjs && npm run test:layout",
-    "test:layout": "node --experimental-strip-types --test tests/widget-layout.test.ts tests/creator-preset.test.ts tests/canvas-spacing.test.ts tests/device-profiles.test.ts tests/background-settings.test.ts tests/clock-themes.test.ts tests/localization.test.ts tests/music-controls.test.ts tests/timer-runtime.test.ts tests/widget-app-launch.test.ts",
+    "test:layout": "node --experimental-strip-types --test tests/widget-layout.test.ts tests/widget-gesture.test.ts tests/creator-preset.test.ts tests/canvas-spacing.test.ts tests/device-profiles.test.ts tests/background-settings.test.ts tests/clock-themes.test.ts tests/localization.test.ts tests/music-controls.test.ts tests/timer-runtime.test.ts tests/widget-app-launch.test.ts tests/status-store.test.ts",
+    "benchmark:ui": "node scripts/benchmark-dashboard.mjs",
+    "test:ui": "npm run build:local && node --test tests/dashboard-ui.test.mjs",
     "test:native-policy": "bash scripts/test-agent-http-policy.sh",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "check": "npm run lint && npm run typecheck && npm test && npm run test:native-policy && npm run build:local",
-    "install:app": "npm run build:local && npm run build:agent && bash scripts/build-shortcut.sh"
+    "build:app": "npm run build:local && npm run build:agent && npm run build:launcher && bash scripts/build-app.sh",
+    "test:package": "bash scripts/test-package.sh",
+    "install:app": "npm run build:app && bash scripts/copy-app.sh 'build/Oh My Ambient.app' /Applications"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.53.0",
+    "@axe-core/playwright": "4.14.1",
+    "@cloudflare/vite-plugin": "1.72.2",
     "@eslint/js": "9.39.4",
     "@next/eslint-plugin-next": "16.2.6",
     "@tailwindcss/postcss": "4.2.1",
@@ -53,19 +58,24 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
-    "@vitejs/plugin-rsc": "0.5.34",
+    "@vitejs/plugin-rsc": "0.5.41",
     "eslint": "9.39.4",
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react": "7.37.5",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "16.4.0",
-    "react-server-dom-webpack": "19.2.8",
+    "miniflare": "5.20261201.0-beta",
+    "playwright": "1.61.1",
+    "react-server-dom-webpack": "19.3.1",
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.59.3",
-    "vinext": "1.0.0-beta.7",
-    "vite": "8.2.1",
-    "wrangler": "4.124.0"
+    "typescript-eslint": "8.76.0",
+    "vinext": "1.4.9",
+    "vite": "8.4.4",
+    "wrangler": "4.171.0"
   },
-  "type": "module"
+  "type": "module",
+  "overrides": {
+    "fflate": "0.7.5"
+  }
 }

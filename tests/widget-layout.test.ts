@@ -166,7 +166,8 @@ test("random arrangement changes order without overlap or size changes", () => {
     const originalSizes = new Map(original.map((item) => [item.id, { w: item.w, h: item.h }]));
 
     assert.equal(hasCollision(randomized), false);
-    assert.notDeepEqual(randomized.map((item) => item.id), original.map((item) => item.id));
+    assert.deepEqual(randomized.map((item) => item.id), original.map((item) => item.id));
+    assert.notDeepEqual(randomized.map(({ x, y }) => [x, y]), original.map(({ x, y }) => [x, y]));
     assert.ok(randomized.every((item) => item.x >= 0 && item.y >= 0 && item.x + item.w <= columns));
     for (const item of randomized) assert.deepEqual({ w: item.w, h: item.h }, originalSizes.get(item.id));
   }

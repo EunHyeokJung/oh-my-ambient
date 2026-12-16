@@ -82,6 +82,9 @@ private func copyRuntimeResource(from source: String, to destination: String) th
     }
 }
 
+private let stateDirectory = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/DesktopDashboard", isDirectory: true)
+
 private func startAgent() throws {
     let fileManager = FileManager.default
     guard fileManager.isExecutableFile(atPath: bundledAgentPath),
@@ -90,11 +93,8 @@ private func startAgent() throws {
         throw NSError(domain: "DesktopDashboardLauncher", code: 2)
     }
 
-    let stateDirectory = fileManager.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/DesktopDashboard", isDirectory: true)
     let logDirectory = fileManager.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs", isDirectory: true)
-    try fileManager.createDirectory(at: stateDirectory, withIntermediateDirectories: true)
     try fileManager.createDirectory(at: logDirectory, withIntermediateDirectories: true)
 
     let runtimeDirectory = stateDirectory.appendingPathComponent("Runtime", isDirectory: true)
@@ -139,28 +139,64 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
     private var webView: WKWebView?
     private var requestedInitialFullScreen = false
 
+    private let agentQueue = DispatchQueue(label: "DesktopDashboard.launcher", qos: .userInitiated)
+    private var lease: LauncherLease?
+    private var ownsAgent = false
+    private var navigationRetries = 0
+
+    // Older builds have no lease. Hand off to a running copy before touching its files.
+    private func existingLauncher() -> NSRunningApplication? {
+        let current = NSRunningApplication.current
+        guard let identifier = Bundle.main.bundleIdentifier else { return nil }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first {
+            $0.processIdentifier != current.processIdentifier && !$0.isTerminated && $0.isFinishedLaunching
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let existing = existingLauncher() {
+            existing.activate(options: [])
+            NSApp.terminate(nil)
+            return
+        }
         installMainMenu()
-        DispatchQueue.global(qos: .userInitiated).async {
+        agentQueue.async { [self] in
             do {
+                guard let lock = try LauncherLease(in: stateDirectory) else {
+                    DispatchQueue.main.async {
+                        self.existingLauncher()?.activate(options: [])
+                        NSApp.terminate(nil)
+                    }
+                    return
+                }
+                lease = lock
                 try startAgent()
-                for _ in 0..<40 {
-                    if dashboardIsHealthy() { break }
-                    Thread.sleep(forTimeInterval: 0.1)
+                ownsAgent = true
+                // Quitting during startup waits for registration, never for the HTTP retry loop.
+                DispatchQueue.global(qos: .userInitiated).async { [self] in
+                    for _ in 0..<40 {
+                        if dashboardIsHealthy() {
+                            DispatchQueue.main.async { self.showDashboard() }
+                            return
+                        }
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                    DispatchQueue.main.async { self.showLaunchError() }
                 }
-                guard dashboardIsHealthy() else {
-                    throw NSError(domain: "DesktopDashboardLauncher", code: 1)
-                }
-                DispatchQueue.main.async { [weak self] in self?.showDashboard() }
             } catch {
-                DispatchQueue.main.async { [weak self] in self?.showLaunchError() }
+                DispatchQueue.main.async { self.showLaunchError() }
             }
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        let domain = "gui/\(getuid())"
-        _ = try? runLaunchctl(["bootout", "\(domain)/\(agentLabel)"])
+        agentQueue.sync {
+            defer { lease = nil }
+            guard ownsAgent else { return }
+            let domain = "gui/\(getuid())"
+            _ = try? runLaunchctl(["bootout", "\(domain)/\(agentLabel)"])
+            ownsAgent = false
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -171,8 +207,6 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
         if let window {
             window.makeKeyAndOrderFront(nil)
             sender.activate(ignoringOtherApps: true)
-        } else {
-            showDashboard()
         }
         return true
     }
@@ -191,6 +225,7 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        navigationRetries = 0
         publishFullScreenState()
         requestInitialFullScreen(after: 0.25)
     }
@@ -208,7 +243,15 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+        guard navigationRetries < 6 else {
+            showLaunchError()
+            return
+        }
+        navigationRetries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak webView] in
+            guard let webView, self?.navigationRetries != 0, !webView.isLoading else { return }
             webView.load(URLRequest(url: dashboardURL, cachePolicy: .reloadIgnoringLocalCacheData))
         }
     }
@@ -247,7 +290,8 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.allowsMagnification = false
-        webView.customUserAgent = "OhMyAmbient/1.41 macOS WKWebView"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        webView.customUserAgent = "OhMyAmbient/\(version) macOS WKWebView"
 
         let screenFrame = (builtInScreen() ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
@@ -296,10 +340,14 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
         }
     }
 
+    private func localized(_ english: String, _ korean: String) -> String {
+        Locale.preferredLanguages.first?.hasPrefix("ko") == true ? korean : english
+    }
+
     private func showLaunchError() {
         let alert = NSAlert()
-        alert.messageText = "Oh My Ambient를 열 수 없습니다"
-        alert.informativeText = "앱을 다시 빌드하거나 ~/Library/Logs/DesktopDashboard.error.log를 확인해 주세요."
+        alert.messageText = localized("Unable to open Oh My Ambient", "Oh My Ambient를 열 수 없습니다")
+        alert.informativeText = localized("Rebuild the app or check ~/Library/Logs/DesktopDashboard.error.log.", "앱을 다시 빌드하거나 ~/Library/Logs/DesktopDashboard.error.log를 확인하세요.")
         alert.alertStyle = .warning
         alert.runModal()
         NSApplication.shared.terminate(nil)
@@ -310,13 +358,13 @@ final class DashboardLauncherDelegate: NSObject, NSApplicationDelegate, NSWindow
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Oh My Ambient 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: localized("Quit Oh My Ambient", "Oh My Ambient 종료"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
         let viewMenuItem = NSMenuItem()
         mainMenu.addItem(viewMenuItem)
-        let viewMenu = NSMenu(title: "보기")
-        let fullScreenItem = NSMenuItem(title: "전체 화면 시작/종료", action: #selector(toggleFullScreen(_:)), keyEquivalent: "f")
+        let viewMenu = NSMenu(title: localized("View", "보기"))
+        let fullScreenItem = NSMenuItem(title: localized("Toggle Full Screen", "전체 화면 전환"), action: #selector(toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreenItem.target = self
         fullScreenItem.keyEquivalentModifierMask = [.command, .control]
         viewMenu.addItem(fullScreenItem)

@@ -14,6 +14,12 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { ArrowsOutSimple } from "@phosphor-icons/react/ArrowsOutSimple";
+import { GearSix } from "@phosphor-icons/react/GearSix";
+import { LanguagePicker, WidgetPicker, widgetLabel } from "./WidgetPicker";
+import { createStatusStore, EMPTY_STATUS, systemMetrics, type StatusStore, type BluetoothDevice, type SystemStatus } from "./statusStore";
+import { useVisiblePoll } from "./useVisiblePoll";
+import { useDialogFocus } from "./useDialogFocus";
 import { createPortal } from "react-dom";
 import { BluetoothConnected } from "@phosphor-icons/react/BluetoothConnected";
 import { Camera } from "@phosphor-icons/react/Camera";
@@ -63,7 +69,6 @@ import {
 } from "./backgroundSettings";
 import {
   CANVAS_SPACING_PRESETS,
-  canvasSpacingInsets,
   createCanvasSpacingCollection,
   sanitizeCanvasSpacing,
   type CanvasSpacing,
@@ -94,6 +99,7 @@ import {
   dismissTimerAlarm,
   loadTimerRuntime,
   markTimerAlarmSoundPlayed,
+  nextTimerDelay,
   resetTimerRuntime,
   sanitizeTimerOptions,
   saveTimerRuntime,
@@ -112,68 +118,32 @@ import {
 import {
   GRID_COLUMNS,
   WIDGET_TYPES,
+  widgetTypeFromId,
   appendWidgetLayout,
   autoArrangeLayout,
-  centeredLayoutOffset,
-  clampRect,
-  fittedRowHeight,
-  getDefaultLayout,
-  minimumSize,
   modeForWidth,
   randomizeLayout,
   resolveLayout,
   sanitizeLayout,
-  snapRect,
-  widgetTypeFromId,
   type GridRect,
   type LayoutMode,
   type WidgetId,
   type WidgetLayoutItem,
   type WidgetType,
 } from "./widgetLayout";
+import {
+  fitsGrid, measureGrid, previewDrop, projectGesture, sameLayout,
+  type CanvasGrid, type DropPreview, type GestureKind,
+} from "./widgetGesture";
+import { isWidgetGestureControl, useWidgetGesture } from "./useWidgetGesture";
 import { companionAppForWidget } from "./widgetAppLaunch";
 import {
-  copyPhotoAsset,
+  MAX_PHOTO_BYTES,
   deletePhotoAsset,
   loadPhotoAsset,
   preparePhotoAsset,
   savePhotoAsset,
 } from "./photoStore";
-
-type BluetoothDevice = {
-  id: string;
-  name: string;
-  connected: boolean;
-  battery: number | null;
-  batteryDetails?: Record<string, number>;
-};
-
-type NowPlaying = {
-  available: boolean;
-  playing: boolean;
-  title: string | null;
-  artist: string | null;
-  album: string | null;
-  app: string | null;
-  duration: number | null;
-  elapsedTime: number | null;
-  artworkURL: string | null;
-  updatedAt: number;
-};
-
-type SystemStatus = {
-  timestamp: number;
-  host: { name: string; model: string };
-  cpu: { usage: number; systemUsage: number; userUsage: number; cores: number; loadAverage: number };
-  memory: { usedBytes: number; totalBytes: number; usage: number; appBytes: number; wiredBytes: number; compressedBytes: number; pressureLevel: number; swapUsedBytes: number };
-  gpu: { usage: number | null; renderUsage: number | null; tilerUsage: number | null; model: string };
-  battery: { percentage: number | null; charging: boolean };
-  temperature: { cpuCelsius: number | null; gpuCelsius: number | null; thermalState: "nominal" | "fair" | "serious" | "critical" | "unknown" };
-  network: { connected: boolean; interfaceName: string | null; localAddress: string | null; downloadBytesPerSecond: number; uploadBytesPerSecond: number; totalReceivedBytes: number; totalSentBytes: number };
-  storage: { usedBytes: number; totalBytes: number; freeBytes: number; usage: number };
-  bluetooth: BluetoothDevice[];
-  nowPlaying: NowPlaying;
-};
 
 type ForecastHour = { time: Date; temperature: number; code: number };
 type Weather = {
@@ -214,31 +184,6 @@ const STOCK_OPTIONS: ReadonlyArray<{ value: StockSymbol; label: string; displayS
   { value: "000660.KS", label: "SK하이닉스", displaySymbol: "000660.KS", name: "SK hynix" },
 ];
 
-const EMPTY_STATUS: SystemStatus = {
-  timestamp: 0,
-  host: { name: "Mac", model: "Waiting for collector" },
-  cpu: { usage: 0, systemUsage: 0, userUsage: 0, cores: 0, loadAverage: 0 },
-  memory: { usedBytes: 0, totalBytes: 0, usage: 0, appBytes: 0, wiredBytes: 0, compressedBytes: 0, pressureLevel: 0, swapUsedBytes: 0 },
-  gpu: { usage: null, renderUsage: null, tilerUsage: null, model: "GPU" },
-  battery: { percentage: null, charging: false },
-  temperature: { cpuCelsius: null, gpuCelsius: null, thermalState: "unknown" },
-  network: { connected: false, interfaceName: null, localAddress: null, downloadBytesPerSecond: 0, uploadBytesPerSecond: 0, totalReceivedBytes: 0, totalSentBytes: 0 },
-  storage: { usedBytes: 0, totalBytes: 0, freeBytes: 0, usage: 0 },
-  bluetooth: [],
-  nowPlaying: {
-    available: false,
-    playing: false,
-    title: null,
-    artist: null,
-    album: null,
-    app: null,
-    duration: null,
-    elapsedTime: null,
-    artworkURL: null,
-    updatedAt: 0,
-  },
-};
-
 const PREVIEW_STATUS: SystemStatus = {
   timestamp: Date.now(),
   host: { name: "MacBook Pro", model: "MacBook Pro · Apple Silicon" },
@@ -256,19 +201,19 @@ const PREVIEW_STATUS: SystemStatus = {
   gpu: { usage: 8, renderUsage: 5, tilerUsage: 3, model: "Apple M2 Pro" },
   battery: { percentage: 84, charging: true },
   temperature: { cpuCelsius: 52.4, gpuCelsius: 47.8, thermalState: "nominal" },
-  network: { connected: true, interfaceName: "en0", localAddress: "192.168.0.17", downloadBytesPerSecond: 18.6 * 1024 ** 2, uploadBytesPerSecond: 1.42 * 1024 ** 2, totalReceivedBytes: 48.2 * 1024 ** 3, totalSentBytes: 9.8 * 1024 ** 3 },
+  network: { connected: true, interfaceName: "en0", localAddress: "192.0.2.17", downloadBytesPerSecond: 18.6 * 1024 ** 2, uploadBytesPerSecond: 1.42 * 1024 ** 2, totalReceivedBytes: 48.2 * 1024 ** 3, totalSentBytes: 9.8 * 1024 ** 3 },
   storage: { usedBytes: 312.4 * 1024 ** 3, totalBytes: 494.4 * 1024 ** 3, freeBytes: 182 * 1024 ** 3, usage: 63.2 },
   bluetooth: [
-    { id: "mouse", name: "MX Master 3S", connected: true, battery: 85 },
-    { id: "keyboard", name: "WAVE 75 RGB-1", connected: true, battery: 69 },
-    { id: "speaker", name: "Bose SoundLink", connected: true, battery: null },
+    { id: "mouse", name: "Wireless Mouse", connected: true, battery: 85 },
+    { id: "keyboard", name: "Keyboard", connected: true, battery: 69 },
+    { id: "speaker", name: "Desk Speaker", connected: true, battery: null },
   ],
   nowPlaying: {
     available: true,
     playing: true,
-    title: "Happy (From “Despicable Me 2”)",
-    artist: "Pharrell Williams",
-    album: "G I R L",
+    title: "Daybreak",
+    artist: "North Shore",
+    album: "Quiet Hours",
     app: "YouTube Music",
     duration: 233,
     elapsedTime: 78,
@@ -393,19 +338,31 @@ let clockSnapshot = new Date();
 let clockTimer: number | null = null;
 const clockListeners = new Set<() => void>();
 
+function tickClock() {
+  clockTimer = null;
+  if (document.hidden || !clockListeners.size) return;
+  clockSnapshot = new Date();
+  clockTimer = window.setTimeout(tickClock, 1000 - clockSnapshot.getMilliseconds());
+  clockListeners.forEach((notify) => notify());
+}
+
+function syncClockVisibility() {
+  if (clockTimer !== null) window.clearTimeout(clockTimer);
+  tickClock();
+}
+
 function subscribeClock(listener: () => void) {
+  const first = clockListeners.size === 0;
   clockListeners.add(listener);
-  if (clockTimer === null) {
-    clockSnapshot = new Date();
-    clockTimer = window.setInterval(() => {
-      clockSnapshot = new Date();
-      clockListeners.forEach((notify) => notify());
-    }, 1000);
+  if (first) {
+    document.addEventListener("visibilitychange", syncClockVisibility);
+    tickClock();
   }
   return () => {
     clockListeners.delete(listener);
-    if (clockListeners.size === 0 && clockTimer !== null) {
-      window.clearInterval(clockTimer);
+    if (clockListeners.size === 0) {
+      document.removeEventListener("visibilitychange", syncClockVisibility);
+      if (clockTimer !== null) window.clearTimeout(clockTimer);
       clockTimer = null;
     }
   };
@@ -415,45 +372,31 @@ function readClock() {
   return clockSnapshot;
 }
 
-function useClock() {
-  return useSyncExternalStore(subscribeClock, readClock, readClock);
+const noClock = () => () => {};
+function useClock(active = true) {
+  return useSyncExternalStore(active ? subscribeClock : noClock, readClock, readClock);
 }
 
-function useSystemStatus() {
+function useMetric<K extends keyof SystemStatus>(store: StatusStore, key: K) {
+  const read = () => store.read()[key];
+  return useSyncExternalStore(store.subscribe, read, read);
+}
+
+function useSystemStatus(enabled: boolean, metrics: string, music: boolean, devices: boolean) {
   const isPreview = typeof window !== "undefined" && (
     window.location.port === "3000" || new URLSearchParams(window.location.search).has("preview")
   );
-  const [status, setStatus] = useState<SystemStatus>(isPreview ? PREVIEW_STATUS : EMPTY_STATUS);
-  const active = useRef(true);
-
-  useEffect(() => {
-    const onVisibility = () => { active.current = document.visibilityState === "visible"; };
-    onVisibility();
-    document.addEventListener("visibilitychange", onVisibility);
-
-    const read = async () => {
-      if (!active.current) return;
-      try {
-        const response = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(1500) });
-        if (!response.ok) throw new Error("status unavailable");
-        setStatus(await response.json() as SystemStatus);
-      } catch {
-        // Preserve the last known values while the local collector reconnects.
-      }
-    };
-
-    const refresh = () => { void read(); };
-    void read();
-    const timer = window.setInterval(read, 1000);
-    window.addEventListener("dashboard-status-refresh", refresh);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("dashboard-status-refresh", refresh);
-      window.clearInterval(timer);
-    };
-  }, [isPreview]);
-
-  return status;
+  const [store] = useState(() => createStatusStore(isPreview ? PREVIEW_STATUS : EMPTY_STATUS));
+  const system = metrics.length > 0;
+  const read = useCallback(async (signal: AbortSignal) => {
+    const query = `system=${Number(system)}&music=${Number(music)}&devices=${Number(devices)}`;
+    const response = await fetch(`/api/status?${query}${system ? "&metrics=" + metrics : ""}`, { cache: "no-store", signal });
+    if (!response.ok) return;
+    const sample = await response.json() as SystemStatus;
+    if (!signal.aborted) store.publish(sample);
+  }, [devices, metrics, music, store, system]);
+  useVisiblePoll(enabled && !isPreview && (system || music || devices), 1000, read, "dashboard-status-refresh");
+  return store;
 }
 
 const DEVICE_ICON_STORAGE_KEY = "my-dashboard.bluetooth-device-icons.v1";
@@ -477,7 +420,11 @@ function useDeviceProfiles(devices: BluetoothDevice[]) {
   }, [devices]);
 
   useEffect(() => {
-    window.localStorage.setItem(DEVICE_ICON_STORAGE_KEY, JSON.stringify(profiles));
+    try {
+      window.localStorage.setItem(DEVICE_ICON_STORAGE_KEY, JSON.stringify(profiles));
+    } catch {
+      // Preferences still work in memory when storage is unavailable.
+    }
   }, [profiles]);
 
   const setDeviceIcon = useCallback((id: string, icon: DeviceIconType) => {
@@ -487,54 +434,39 @@ function useDeviceProfiles(devices: BluetoothDevice[]) {
   return { profiles, setDeviceIcon };
 }
 
-function useWeather() {
+function useWeather(enabled: boolean) {
   const [weather, setWeather] = useState<Weather>(EMPTY_WEATHER);
 
-  useEffect(() => {
-    const read = async () => {
-      try {
-        const url = new URL("https://api.open-meteo.com/v1/forecast");
-        url.searchParams.set("latitude", "37.5665");
-        url.searchParams.set("longitude", "126.9780");
-        url.searchParams.set("current", "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code");
-        url.searchParams.set("hourly", "temperature_2m,weather_code");
-        url.searchParams.set("daily", "temperature_2m_max,temperature_2m_min");
-        url.searchParams.set("forecast_days", "2");
-        url.searchParams.set("timezone", "Asia/Seoul");
-        const response = await fetch(url, { cache: "no-store" });
-        const data = await response.json();
-        const now = Date.now();
-        const hourlyTimes: string[] = data.hourly?.time ?? [];
-        const hours = hourlyTimes
-          .map((time, index) => ({
-            time: new Date(time),
-            temperature: data.hourly?.temperature_2m?.[index],
-            code: data.hourly?.weather_code?.[index],
-          }))
-          .filter((hour) => hour.time.getTime() >= now - 30 * 60 * 1000)
-          .slice(0, 6);
-        setWeather({
-          temperature: data.current?.temperature_2m ?? null,
-          apparent: data.current?.apparent_temperature ?? null,
-          code: data.current?.weather_code ?? null,
-          humidity: data.current?.relative_humidity_2m ?? null,
-          high: data.daily?.temperature_2m_max?.[0] ?? null,
-          low: data.daily?.temperature_2m_min?.[0] ?? null,
-          hours,
-        });
-      } catch {
-        // Preserve the last successful weather snapshot.
-      }
-    };
-    void read();
-    const timer = window.setInterval(read, 15 * 60 * 1000);
-    return () => window.clearInterval(timer);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const response = await fetch("/api/weather", { cache: "no-store", signal });
+    if (!response.ok) return;
+    const data = await response.json();
+    const now = Date.now();
+    const hourlyTimes: string[] = data.hourly?.time ?? [];
+    const hours = hourlyTimes
+      .map((time, index) => ({
+        time: new Date(time.length === 16 ? `${time}:00+09:00` : time),
+        temperature: data.hourly?.temperature_2m?.[index],
+        code: data.hourly?.weather_code?.[index],
+      }))
+      .filter((hour) => hour.time.getTime() >= now - 30 * 60 * 1000)
+      .slice(0, 6);
+    setWeather({
+      temperature: data.current?.temperature_2m ?? null,
+      apparent: data.current?.apparent_temperature ?? null,
+      code: data.current?.weather_code ?? null,
+      humidity: data.current?.relative_humidity_2m ?? null,
+      high: data.daily?.temperature_2m_max?.[0] ?? null,
+      low: data.daily?.temperature_2m_min?.[0] ?? null,
+      hours,
+    });
   }, []);
+  useVisiblePoll(enabled, 15 * 60 * 1000, read);
 
   return weather;
 }
 
-function useStock(symbol: StockSymbol) {
+function useStock(symbol: StockSymbol, enabled: boolean) {
   const isPreview = typeof window !== "undefined" && window.location.port === "3000";
   const option = STOCK_OPTIONS.find((candidate) => candidate.value === symbol) ?? STOCK_OPTIONS[0];
   const previewStock = useMemo(
@@ -543,21 +475,13 @@ function useStock(symbol: StockSymbol) {
   );
   const [stockState, setStockState] = useState<{ symbol: StockSymbol; value: Stock | null }>({ symbol, value: previewStock });
 
-  useEffect(() => {
-    const read = async () => {
-      try {
-        const response = await fetch(`/api/stocks?symbol=${encodeURIComponent(symbol)}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
-        if (!response.ok) throw new Error("quote unavailable");
-        const values = await response.json() as Stock[];
-        if (values[0]) setStockState({ symbol, value: values[0] });
-      } catch {
-        // Keep the cached quote.
-      }
-    };
-    void read();
-    const timer = window.setInterval(read, 5 * 60 * 1000);
-    return () => window.clearInterval(timer);
-  }, [previewStock, symbol]);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const response = await fetch(`/api/stocks?symbol=${encodeURIComponent(symbol)}`, { cache: "no-store", signal });
+    if (!response.ok) return;
+    const values = await response.json() as Stock[];
+    if (values[0]) setStockState({ symbol, value: values[0] });
+  }, [symbol]);
+  useVisiblePoll(enabled && !isPreview, 5 * 60 * 1000, read);
   return stockState.symbol === symbol ? stockState.value : previewStock;
 }
 
@@ -573,13 +497,12 @@ function analogClockLabels(layout: AnalogClockLayout) {
   return Array.from({ length: 12 }, () => null);
 }
 
-function AnalogClockFace({ theme, hour, minute, second }: { theme: ClockThemeId; hour: number; minute: number; second: number }) {
-  const layout = clockLayoutFor("clock", theme) as AnalogClockLayout;
+const ClockDial = memo(function ClockDial({ layout }: { layout: AnalogClockLayout }) {
   const labels = analogClockLabels(layout);
   const ticks = Array.from({ length: 60 }, (_, index) => index);
 
   return (
-    <div className={`clock-face analog-layout-${layout}`}>
+    <>
       <span className="clock-decoration clock-decoration-outer" aria-hidden="true" />
       <span className="clock-decoration clock-decoration-inner" aria-hidden="true" />
       <span className="clock-quadrants" aria-hidden="true"><i /><i /><i /><i /></span>
@@ -590,11 +513,20 @@ function AnalogClockFace({ theme, hour, minute, second }: { theme: ClockThemeId;
           const angle = (number * 30 - 90) * Math.PI / 180;
           return <b key={number} className={`clock-number number-${number}`} style={{ left: `${50 + Math.cos(angle) * 38}%`, top: `${50 + Math.sin(angle) * 38}%` }}>{label}</b>;
         })}
-      <span className="clock-face-brand">{layout === "sector" ? "60 MIN" : layout === "explorer" ? "KST" : "SEOUL"}</span>
+      {layout === "sector" && <span className="clock-face-brand">60</span>}
       <span className="clock-sector-label sector-15">15</span>
       <span className="clock-sector-label sector-30">30</span>
       <span className="clock-sector-label sector-45">45</span>
       <span className="clock-sector-label sector-60">60</span>
+    </>
+  );
+});
+
+function AnalogClockFace({ theme, hour, minute, second }: { theme: ClockThemeId; hour: number; minute: number; second: number }) {
+  const layout = clockLayoutFor("clock", theme) as AnalogClockLayout;
+  return (
+    <div className={`clock-face analog-layout-${layout}`}>
+      <ClockDial layout={layout} />
       <span className="clock-hand hour" style={{ transform: `translateX(-50%) rotate(${hour}deg)` }} />
       <span className="clock-hand minute" style={{ transform: `translateX(-50%) rotate(${minute}deg)` }} />
       <span className="clock-hand second" style={{ transform: `translateX(-50%) rotate(${second}deg)` }} />
@@ -635,9 +567,9 @@ function StockChart({ history, positive }: { history: number[]; positive: boolea
   );
 }
 
-function StockWidget({ symbol }: { symbol: StockSymbol }) {
+function StockWidget({ symbol, enabled }: { symbol: StockSymbol; enabled: boolean }) {
   const language = useDashboardLanguage();
-  const stock = useStock(symbol);
+  const stock = useStock(symbol, enabled);
   const option = STOCK_OPTIONS.find((candidate) => candidate.value === symbol) ?? STOCK_OPTIONS[0];
   const change = stock?.change ?? 0;
   const positive = change >= 0;
@@ -657,9 +589,15 @@ function StockWidget({ symbol }: { symbol: StockSymbol }) {
   );
 }
 
+const seoulHour = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", timeZone: "Asia/Seoul", hourCycle: "h23" });
+function isSeoulNight(time: Date) {
+  const hour = Number(seoulHour.format(time));
+  return hour < 6 || hour >= 19;
+}
+
 function WeatherWidget({ weather }: { weather: Weather }) {
   const language = useDashboardLanguage();
-  const currentHour = new Date().getHours();
+  const night = isSeoulNight(new Date());
   return (
     <section className="widget-card weather-widget" aria-label={localized(language, "Seoul weather", "서울 날씨")}>
       <div className="weather-current">
@@ -668,7 +606,7 @@ function WeatherWidget({ weather }: { weather: Weather }) {
           <div className="weather-temperature">{weather.temperature === null ? "—" : Math.round(weather.temperature)}°</div>
         </div>
         <div className="weather-summary">
-          <WeatherIcon code={weather.code} night={currentHour < 6 || currentHour >= 19} variant="summary" />
+          <WeatherIcon code={weather.code} night={night} variant="summary" />
           <strong>{weatherLabel(weather.code, language)}</strong>
           <span>H:{weather.high === null ? "—" : Math.round(weather.high)}° L:{weather.low === null ? "—" : Math.round(weather.low)}°</span>
         </div>
@@ -676,8 +614,8 @@ function WeatherWidget({ weather }: { weather: Weather }) {
       <div className="hourly-forecast">
         {(weather.hours.length ? weather.hours : FORECAST_PLACEHOLDERS).map((hour, index) => (
           <div className="forecast-hour" key={`${hour.time.toISOString()}-${index}`}>
-            <span>{hour.time.toLocaleTimeString("en-US", { hour: "numeric", hour12: true })}</span>
-            <WeatherIcon code={hour.code} night={hour.time.getHours() < 6 || hour.time.getHours() >= 19} />
+            <span>{hour.time.toLocaleTimeString(localeFor(language), { timeZone: "Asia/Seoul", hour: "numeric", hour12: true })}</span>
+            <WeatherIcon code={hour.code} night={isSeoulNight(hour.time)} />
             <b>{weather.hours.length ? `${Math.round(hour.temperature)}°` : "—"}</b>
             <small>{weather.hours.length ? weatherShort(hour.code, language) : ""}</small>
           </div>
@@ -687,9 +625,10 @@ function WeatherWidget({ weather }: { weather: Weather }) {
   );
 }
 
-function MusicWidget({ value }: { value: NowPlaying | undefined }) {
+function MusicWidget({ store }: { store: StatusStore }) {
   const language = useDashboardLanguage();
-  const now = useClock();
+  const track = useMetric(store, "nowPlaying");
+  const now = useClock(track.playing);
   const [failedArtworkURL, setFailedArtworkURL] = useState<string | null>(null);
   const [pendingCommand, setPendingCommand] = useState<"previous" | "toggle" | "next" | null>(null);
   const [seekPreview, setSeekPreview] = useState<number | null>(null);
@@ -713,7 +652,6 @@ function MusicWidget({ value }: { value: NowPlaying | undefined }) {
   } | null>(null);
   const holdReleaseTimerRef = useRef<number | null>(null);
   const suppressTransportClickRef = useRef(false);
-  const track = value ?? EMPTY_STATUS.nowPlaying;
   const duration = track.duration && track.duration > 0 ? track.duration : null;
   const sampledElapsed = Math.max(0, track.elapsedTime ?? 0);
   const liveElapsed = track.playing && track.updatedAt > 0
@@ -723,7 +661,7 @@ function MusicWidget({ value }: { value: NowPlaying | undefined }) {
   const displayedElapsed = seekPreview ?? elapsed;
   const progress = duration === null ? 0 : clamp((displayedElapsed / duration) * 100);
   const available = track.available && Boolean(track.title);
-  const source = /youtube/i.test(track.app ?? "") ? "YOUTUBE MUSIC" : (track.app ?? "YOUTUBE MUSIC").toUpperCase();
+  const source = /youtube/i.test(track.app ?? "") ? "YouTube Music" : (track.app ?? "");
   const showArtwork = available && Boolean(track.artworkURL) && track.artworkURL !== failedArtworkURL;
   const trackIdentity = [track.title ?? "", track.artist ?? "", track.album ?? ""].join("\u001f");
 
@@ -937,7 +875,7 @@ function MusicWidget({ value }: { value: NowPlaying | undefined }) {
         )}
       </div>
       <div className="music-content">
-        <div className="music-source"><span>{source}</span></div>
+        <div className="music-source"><span title={source}>{source}</span></div>
         <div className="music-copy">
           {available ? (
             <>
@@ -950,7 +888,7 @@ function MusicWidget({ value }: { value: NowPlaying | undefined }) {
           ) : <p className="music-empty-label">{localized(language, "Nothing playing", "재생 중인 곡 없음")}</p>}
         </div>
         <div className="music-playback">
-          <div className="music-controls" aria-label={localized(language, "Playback controls", "재생 제어")}>
+          <div className="music-controls" role="group" aria-label={localized(language, "Playback controls", "재생 제어")}>
             <button
               type="button"
               className="music-control-button"
@@ -1005,7 +943,7 @@ function MusicWidget({ value }: { value: NowPlaying | undefined }) {
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 5.5v13M6 6.7l8.5 5.3L6 17.3V6.7Z" /></svg>
             </button>
           </div>
-          <div className="music-timeline" aria-label={duration === null ? localized(language, "Playback time unavailable", "재생 시간 확인 불가") : `${formatPlaybackTime(displayedElapsed)} / ${formatPlaybackTime(duration)}`}>
+          <div className="music-timeline" role="group" aria-label={duration === null ? localized(language, "Playback time unavailable", "재생 시간 확인 불가") : `${formatPlaybackTime(displayedElapsed)} / ${formatPlaybackTime(duration)}`}>
             <div
               className={`music-progress ${seekPreview !== null ? "is-seeking" : ""}`}
               style={{ "--music-progress": `${progress}%` } as CSSProperties}
@@ -1111,48 +1049,51 @@ function MemoryRing({ memory }: { memory: SystemStatus["memory"] }) {
   );
 }
 
-function CPUGauge({ status }: { status: SystemStatus }) {
+function CPUGauge({ store }: { store: StatusStore }) {
+  const cpu = useMetric(store, "cpu");
   const language = useDashboardLanguage();
   return (
     <section className="widget-card stat-widget cpu-widget">
-      <Ring value={status.cpu.usage} label="CPU" system={status.cpu.systemUsage} user={status.cpu.userUsage} />
+      <Ring value={cpu.usage} label="CPU" system={cpu.systemUsage} user={cpu.userUsage} />
       <div className="legend-list">
-        <div><i className="legend-color red" /><span>{localized(language, "System", "시스템")}</span><b>{Math.round(status.cpu.systemUsage)}%</b></div>
-        <div><i className="legend-color blue" /><span>{localized(language, "User", "사용자")}</span><b>{Math.round(status.cpu.userUsage)}%</b></div>
+        <div><i className="legend-color red" /><span>{localized(language, "System", "시스템")}</span><b>{Math.round(cpu.systemUsage)}%</b></div>
+        <div><i className="legend-color blue" /><span>{localized(language, "User", "사용자")}</span><b>{Math.round(cpu.userUsage)}%</b></div>
       </div>
     </section>
   );
 }
 
-function GPUGauge({ status }: { status: SystemStatus }) {
+function GPUGauge({ store }: { store: StatusStore }) {
+  const gpu = useMetric(store, "gpu");
   const language = useDashboardLanguage();
   return (
     <section className="widget-card stat-widget gpu-widget">
-      <Ring value={status.gpu.usage} label="GPU" color="#b8b8b8" />
+      <Ring value={gpu.usage ?? null} label="GPU" color="#b8b8b8" />
       <div className="value-list">
-        <div><span>{localized(language, "Render", "렌더")}</span><b>{status.gpu.renderUsage === null ? "—" : `${Math.round(status.gpu.renderUsage)}%`}</b></div>
-        <div><span>{localized(language, "Tiler", "타일러")}</span><b>{status.gpu.tilerUsage === null ? "—" : `${Math.round(status.gpu.tilerUsage)}%`}</b></div>
+        <div><span>{localized(language, "Render", "렌더")}</span><b>{gpu.renderUsage == null ? "—" : `${Math.round(gpu.renderUsage)}%`}</b></div>
+        <div><span>{localized(language, "Tiler", "타일러")}</span><b>{gpu.tilerUsage == null ? "—" : `${Math.round(gpu.tilerUsage)}%`}</b></div>
       </div>
     </section>
   );
 }
 
-function RAMGauge({ status }: { status: SystemStatus }) {
+function RAMGauge({ store }: { store: StatusStore }) {
+  const memory = useMetric(store, "memory");
   const language = useDashboardLanguage();
-  const pressureTone = memoryPressureTone(status.memory.pressureLevel);
+  const pressureTone = memoryPressureTone(memory.pressureLevel);
 
   return (
     <section className="widget-card stat-widget ram-widget">
-      <MemoryRing memory={status.memory} />
+      <MemoryRing memory={memory} />
       <div className="value-list ram-value-list">
-        <div><span>{localized(language, "Used / Total", "사용 / 전체")}</span><b>{formatGB(status.memory.usedBytes)} / {formatGB(status.memory.totalBytes)}</b></div>
+        <div><span>{localized(language, "Used / Total", "사용 / 전체")}</span><b>{formatGB(memory.usedBytes)} / {formatGB(memory.totalBytes)}</b></div>
         <div>
           <span>{localized(language, "Pressure / Swap", "압력 / 스왑")}</span>
           <b>
             <span className={`memory-pressure pressure-${pressureTone}`}>
-              {status.memory.pressureLevel} ({language === "ko" ? ({ Normal: "정상", Warning: "주의", Critical: "위험", Unknown: "알 수 없음" } as Record<string, string>)[memoryPressureLabel(status.memory.pressureLevel)] : memoryPressureLabel(status.memory.pressureLevel)})
+              {memory.pressureLevel} ({language === "ko" ? ({ Normal: "정상", Warning: "주의", Critical: "위험", Unknown: "알 수 없음" } as Record<string, string>)[memoryPressureLabel(memory.pressureLevel)] : memoryPressureLabel(memory.pressureLevel)})
             </span>
-            {" / "}{formatMemorySize(status.memory.swapUsedBytes)}
+            {" / "}{formatMemorySize(memory.swapUsedBytes)}
           </b>
         </div>
       </div>
@@ -1190,9 +1131,9 @@ function DeviceGlyph({ type }: { type: DeviceIconType }) {
   return <BluetoothConnected {...iconProps} />;
 }
 
-function DevicesWidget({ status, profiles, options }: { status: SystemStatus; profiles: DeviceProfiles; options: DeviceWidgetOptions }) {
+function DevicesWidget({ bluetooth, profiles, options }: { bluetooth: BluetoothDevice[]; profiles: DeviceProfiles; options: DeviceWidgetOptions }) {
   const language = useDashboardLanguage();
-  const devices = status.bluetooth.filter((device) => device.connected).slice(0, 4);
+  const devices = bluetooth.filter((device) => device.connected).slice(0, 4);
 
   return (
     <section className="widget-card devices-widget" aria-label={localized(language, "Connected device batteries", "연결 기기 배터리")}>
@@ -1206,7 +1147,7 @@ function DevicesWidget({ status, profiles, options }: { status: SystemStatus; pr
               ? localized(language, "battery unavailable", "배터리 정보 없음")
               : localized(language, `battery ${batteryLabel}`, `배터리 ${batteryLabel}`);
             return (
-              <div className={`device-gauge ${battery === null ? "battery-unavailable" : ""}`} key={device.id} aria-label={`${device.name}, ${batteryAriaLabel}`}>
+              <div role="group" className={`device-gauge ${battery === null ? "battery-unavailable" : ""}`} key={device.id} aria-label={`${device.name}, ${batteryAriaLabel}`}>
                 <div className="device-ring" style={battery === null ? undefined : { background: `conic-gradient(#30d158 0 ${clamp(battery)}%, rgba(255,255,255,.13) ${clamp(battery)}% 100%)` }}>
                   <div className="device-ring-content">
                     {options.showIcon && <DeviceGlyph type={icon} />}
@@ -1258,15 +1199,26 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
   const minute = String(now.getMinutes()).padStart(2, "0");
   const seconds = String(now.getSeconds()).padStart(2, "0");
   const time = `${hour}:${minute}`;
-  const weekday = now.toLocaleDateString(localeFor(language), { weekday: "long" });
-  const shortWeekday = now.toLocaleDateString(localeFor(language), { weekday: "short" }).toUpperCase();
-  const monthDay = now.toLocaleDateString(localeFor(language), { month: "short", day: "numeric" }).toUpperCase();
-  const fullDate = now.toLocaleDateString(localeFor(language), { month: "long", day: "numeric", weekday: "long" });
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const day = now.getDate();
+  const { weekday, shortWeekday, monthDay, fullDate } = useMemo(() => {
+    const date = new Date(year, month, day, 12);
+    const locale = localeFor(language);
+    return {
+      weekday: date.toLocaleDateString(locale, { weekday: "long" }),
+      shortWeekday: date.toLocaleDateString(locale, { weekday: "short" }).toUpperCase(),
+      monthDay: date.toLocaleDateString(locale, { month: "short", day: "numeric" }).toUpperCase(),
+      fullDate: date.toLocaleDateString(locale, { month: "long", day: "numeric", weekday: "long" }),
+    };
+  }, [year, month, day, language]);
+  const offset = -now.getTimezoneOffset();
+  const zone = offset === 0 ? "UTC" : `UTC${offset < 0 ? "−" : "+"}${String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0")}:${String(Math.abs(offset) % 60).padStart(2, "0")}`;
   const machineDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 
   if (layout === "split") {
     return <div className="digital-face digital-face-split">
-      <header><span>{shortWeekday}</span><small>SEOUL · KST</small></header>
+      <header><span>{shortWeekday}</span><small>{zone}</small></header>
       <div className="digital-split-time"><strong>{hour}</strong><i>:</i><strong>{minute}</strong></div>
       <footer><span>{seconds} SEC</span><span>{monthDay}</span></footer>
     </div>;
@@ -1274,10 +1226,9 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
 
   if (layout === "terminal") {
     return <div className="digital-face digital-face-terminal">
-      <small>LOCAL_CLOCK -- SEOUL</small>
+      <small>{zone}</small>
       <strong><i>&gt;</i>{time}<b>:{seconds}</b></strong>
-      <span>{machineDate} / UTC+09</span>
-      <em>STATUS: SYNCED</em>
+      <span>{machineDate}</span>
     </div>;
   }
 
@@ -1289,7 +1240,7 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
         {digits.map((digit, index) => <span key={`${digit}-${index}`} className="flip-digit">{digit}</span>)}
         <i>:</i>
       </div>
-      <footer><span>SEOUL</span><b>{seconds}</b></footer>
+      <footer><span>{zone}</span><b>{seconds}</b></footer>
     </div>;
   }
 
@@ -1303,10 +1254,10 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
 
   if (layout === "outline") {
     return <div className="digital-face digital-face-outline">
-      <header><span>SEOUL</span><small>LIVE KST</small></header>
+      <header><span>{zone}</span><small>{shortWeekday}</small></header>
       <strong>{time}</strong>
       <div><i /><b>{seconds}</b><i /></div>
-      <footer>{monthDay} · {shortWeekday}</footer>
+      <footer>{monthDay}</footer>
     </div>;
   }
 
@@ -1323,15 +1274,15 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
 
   if (layout === "instrument") {
     return <div className="digital-face digital-face-instrument">
-      <header><span>LOCAL TIME</span><b>KST +09</b></header>
+      <header><span>{localized(language, "Local time", "현지 시각")}</span><b>{zone}</b></header>
       <strong>{time}</strong>
-      <div className="instrument-cells"><span><i>SEC</i><b>{seconds}</b></span><span><i>DAY</i><b>{shortWeekday}</b></span><span><i>DATE</i><b>{monthDay}</b></span></div>
+      <div className="instrument-cells"><span><i>{localized(language, "Sec", "초")}</i><b>{seconds}</b></span><span><i>{localized(language, "Day", "요일")}</i><b>{shortWeekday}</b></span><span><i>{localized(language, "Date", "일")}</i><b>{now.getDate()}</b></span></div>
     </div>;
   }
 
   if (layout === "minimal") {
     return <div className="digital-face digital-face-minimal">
-      <span>SEOUL</span><strong>{time}</strong><small>{shortWeekday} · {seconds}</small>
+      <span>{zone}</span><strong>{time}</strong><small>{shortWeekday} · {seconds}</small>
     </div>;
   }
 
@@ -1339,7 +1290,6 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
     const wordHour = language === "ko" ? `${koreanClockNumber(now.getHours())}시` : englishClockNumber(now.getHours());
     const wordMinute = language === "ko" ? (now.getMinutes() ? `${koreanClockNumber(now.getMinutes())}분` : "정각") : (now.getMinutes() ? englishClockNumber(now.getMinutes()) : "O'CLOCK");
     return <div className="digital-face digital-face-word">
-      <span>{localized(language, "THE TIME IS", "현재 시각")}</span>
       <strong>{wordHour}</strong><b>{wordMinute}</b>
       <footer><span>{time}</span><small>{monthDay}</small></footer>
     </div>;
@@ -1348,7 +1298,7 @@ function DigitalClockFace({ theme, now, language }: { theme: ClockThemeId; now: 
   return <div className="digital-face digital-face-stacked">
     <span>{fullDate}</span>
     <div><strong>{time}</strong><b>{seconds}</b></div>
-    <small>SEOUL · KST</small>
+    <small>{zone}</small>
   </div>;
 }
 
@@ -1363,9 +1313,14 @@ function DigitalClockWidget({ theme = "digital-clean" }: { theme?: ClockThemeId 
   );
 }
 
+function readLocalDay() {
+  return clockSnapshot.getFullYear() * 10000 + (clockSnapshot.getMonth() + 1) * 100 + clockSnapshot.getDate();
+}
+
 function DateWidget() {
   const language = useDashboardLanguage();
-  const now = useClock();
+  const day = useSyncExternalStore(subscribeClock, readLocalDay, readLocalDay);
+  const now = new Date(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100, 12);
   return (
     <section className="widget-card date-widget" aria-label={now.toLocaleDateString(localeFor(language), { dateStyle: "full" })}>
       <span>{now.toLocaleDateString(localeFor(language), { year: "numeric", month: "long" })}</span>
@@ -1375,15 +1330,17 @@ function DateWidget() {
   );
 }
 
-function BatteryWidget({ status }: { status: SystemStatus }) {
+function BatteryWidget({ store }: { store: StatusStore }) {
+  const battery = useMetric(store, "battery");
+  const host = useMetric(store, "host");
   const language = useDashboardLanguage();
-  const percentage = status.battery.percentage;
+  const percentage = battery.percentage ?? null;
   return (
     <section className="widget-card stat-widget battery-widget" aria-label={localized(language, "Mac battery status", "Mac 배터리 상태")}>
-      <Ring value={percentage} label="BATTERY" color="#30d158" />
+      <Ring value={percentage} label={localized(language, "Battery", "배터리")} color="#30d158" />
       <div className="value-list">
-        <div><span>{localized(language, "Status", "상태")}</span><b>{percentage === null ? localized(language, "Unavailable", "확인 불가") : status.battery.charging ? localized(language, "Charging", "충전 중") : localized(language, "On battery", "배터리 사용")}</b></div>
-        <div><span>{localized(language, "Device", "기기")}</span><b title={status.host.name}>{status.host.name}</b></div>
+        <div><span>{localized(language, "Status", "상태")}</span><b>{percentage === null ? localized(language, "Unavailable", "확인 불가") : battery.charging ? localized(language, "Charging", "충전 중") : localized(language, "On battery", "배터리 사용")}</b></div>
+        <div><span>{localized(language, "Device", "기기")}</span><b title={host.name}>{host.name}</b></div>
       </div>
     </section>
   );
@@ -1401,21 +1358,22 @@ function PhotoGlyph() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="9" r="2" /><path d="m5.5 17 4.3-4.3 3.1 3.1 2.2-2.2 3.4 3.4" /></svg>;
 }
 
-function TemperatureWidget({ status }: { status: SystemStatus }) {
+function TemperatureWidget({ store }: { store: StatusStore }) {
+  const temperature = useMetric(store, "temperature");
   const language = useDashboardLanguage();
-  const cpu = status.temperature.cpuCelsius;
-  const gpu = status.temperature.gpuCelsius;
+  const cpu = temperature.cpuCelsius ?? null;
+  const gpu = temperature.gpuCelsius ?? null;
   const hottest = Math.max(cpu ?? 0, gpu ?? 0);
   const progress = clamp(((hottest - 25) / 75) * 100);
-  const tone = hottest >= 90 || status.temperature.thermalState === "critical" ? "critical"
-    : hottest >= 78 || status.temperature.thermalState === "serious" ? "serious"
-      : hottest >= 65 || status.temperature.thermalState === "fair" ? "fair" : "nominal";
-  const toneLabel = language === "ko" ? { nominal: "정상", fair: "따뜻함", serious: "높음", critical: "위험" }[tone] : { nominal: "Normal", fair: "Warm", serious: "High", critical: "Critical" }[tone];
+  const tone = hottest >= 90 || temperature.thermalState === "critical" ? "critical"
+    : hottest >= 78 || temperature.thermalState === "serious" ? "serious"
+      : hottest >= 65 || temperature.thermalState === "fair" ? "fair" : "nominal";
+  const toneLabel = !hottest && temperature.thermalState === "unknown" ? localized(language, "Unavailable", "정보 없음") : language === "ko" ? { nominal: "정상", fair: "따뜻함", serious: "높음", critical: "위험" }[tone] : { nominal: "Normal", fair: "Warm", serious: "High", critical: "Critical" }[tone];
   return (
     <section className={`widget-card temperature-widget temperature-${tone}`} aria-label={localized(language, `System temperature ${hottest ? `${Math.round(hottest)} degrees` : "unavailable"}`, `시스템 온도 ${hottest ? `${Math.round(hottest)}도` : "확인 불가"}`)}>
       <header><span className="metric-icon"><TemperatureGlyph /></span><div><strong>{localized(language, "Temperature", "온도")}</strong><small>{toneLabel}</small></div></header>
       <div className="temperature-gauge" style={{ "--temperature-progress": `${progress}%` } as CSSProperties}>
-        <div><strong>{hottest ? Math.round(hottest) : "—"}<sup>{hottest ? "°" : ""}</sup></strong><span>{localized(language, "HOTTEST", "최고")}</span></div>
+        <div><strong>{hottest ? Math.round(hottest) : "—"}<sup>{hottest ? "°" : ""}</sup></strong><span>{localized(language, "Peak", "최고")}</span></div>
       </div>
       <div className="temperature-values">
         <div><span>CPU</span><b>{cpu === null ? "—" : `${cpu.toFixed(1)}°C`}</b></div>
@@ -1425,9 +1383,9 @@ function TemperatureWidget({ status }: { status: SystemStatus }) {
   );
 }
 
-function NetworkWidget({ status }: { status: SystemStatus }) {
+function NetworkWidget({ store }: { store: StatusStore }) {
+  const network = useMetric(store, "network");
   const language = useDashboardLanguage();
-  const network = status.network;
   const downloadLevel = clamp(Math.log10(network.downloadBytesPerSecond + 1) / 8 * 100);
   const uploadLevel = clamp(Math.log10(network.uploadBytesPerSecond + 1) / 8 * 100);
   return (
@@ -1445,27 +1403,36 @@ function NetworkWidget({ status }: { status: SystemStatus }) {
   );
 }
 
-function StorageWidget({ status }: { status: SystemStatus }) {
+function StorageWidget({ store }: { store: StatusStore }) {
+  const storage = useMetric(store, "storage");
   const language = useDashboardLanguage();
   return (
-    <section className="widget-card stat-widget storage-widget" aria-label={localized(language, `Storage ${Math.round(status.storage.usage)} percent used`, `저장 공간 ${Math.round(status.storage.usage)}퍼센트 사용 중`)}>
-      <Ring value={status.storage.totalBytes > 0 ? status.storage.usage : null} label="STORAGE" color="#bf5af2" />
+    <section className="widget-card stat-widget storage-widget" aria-label={localized(language, `Storage ${Math.round(storage.usage)} percent used`, `저장 공간 ${Math.round(storage.usage)}퍼센트 사용 중`)}>
+      <Ring value={storage.totalBytes > 0 ? storage.usage : null} label={localized(language, "Storage", "저장 공간")} color="#bf5af2" />
       <div className="value-list">
-        <div><span>{localized(language, "Used", "사용 중")}</span><b>{formatMemorySize(status.storage.usedBytes)}</b></div>
-        <div><span>{localized(language, "Available", "사용 가능")}</span><b>{formatMemorySize(status.storage.freeBytes)}</b></div>
+        <div><span>{localized(language, "Used", "사용 중")}</span><b>{formatMemorySize(storage.usedBytes)}</b></div>
+        <div><span>{localized(language, "Available", "사용 가능")}</span><b>{formatMemorySize(storage.freeBytes)}</b></div>
       </div>
     </section>
   );
 }
 
+// Only the built-in time zone choices reach this cache.
+const zoneFormats = new Map<string, Intl.DateTimeFormat>();
+function zoneFormat(timeZone: string, dateLanguage?: DashboardLanguage) {
+  const key = `${timeZone}/${dateLanguage ?? "time"}`;
+  let format = zoneFormats.get(key);
+  if (!format) {
+    format = dateLanguage
+      ? new Intl.DateTimeFormat(localeFor(dateLanguage), { timeZone, weekday: "short", month: "numeric", day: "numeric" })
+      : new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+    zoneFormats.set(key, format);
+  }
+  return format;
+}
+
 function zonedClockParts(now: Date, timeZone: string) {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
+  const parts = zoneFormat(timeZone).formatToParts(now);
   const value = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value ?? 0);
   return { hour: value("hour") % 24, minute: value("minute"), second: value("second") };
 }
@@ -1473,7 +1440,7 @@ function zonedClockParts(now: Date, timeZone: string) {
 function WorldClockWidget({ options }: { options: WorldClockOptions }) {
   const language = useDashboardLanguage();
   const now = useClock();
-  const zones = sanitizeWorldClockOptions(options).zones;
+  const zones = options.zones;
   return (
     <section className={`widget-card world-clock-widget mode-${options.mode}`} aria-label={localized(language, "World clocks", "세계 시간")}>
       <div className={`world-clock-grid count-${zones.length}`}>
@@ -1496,7 +1463,7 @@ function WorldClockWidget({ options }: { options: WorldClockOptions }) {
               ) : (
                 <div className="world-digital-time"><strong>{String(time.hour).padStart(2, "0")}:{String(time.minute).padStart(2, "0")}</strong><b>{String(time.second).padStart(2, "0")}</b></div>
               )}
-              <div className="world-location"><strong>{localized(language, location.label, location.labelKo)}</strong><small>{now.toLocaleDateString(localeFor(language), { timeZone: zone, weekday: "short", month: "numeric", day: "numeric" })}</small></div>
+              <div className="world-location"><strong>{localized(language, location.label, location.labelKo)}</strong><small>{zoneFormat(zone, language).format(now)}</small></div>
             </article>
           );
         })}
@@ -1505,8 +1472,9 @@ function WorldClockWidget({ options }: { options: WorldClockOptions }) {
   );
 }
 
-function timerParts(milliseconds: number) {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+function timerParts(milliseconds: number, mode: TimerOptions["mode"]) {
+  const round = mode === "pomodoro" ? Math.ceil : Math.floor;
+  const totalSeconds = Math.max(0, round(milliseconds / 1000));
   return {
     hours: Math.floor(totalSeconds / 3600),
     minutes: Math.floor(totalSeconds / 60) % 60,
@@ -1515,7 +1483,7 @@ function timerParts(milliseconds: number) {
 }
 
 function formatTimerDisplay(milliseconds: number, mode: TimerOptions["mode"]) {
-  const parts = timerParts(milliseconds);
+  const parts = timerParts(milliseconds, mode);
   const hours = String(parts.hours).padStart(2, "0");
   const minutes = String(parts.minutes).padStart(2, "0");
   const seconds = String(parts.seconds).padStart(2, "0");
@@ -1577,7 +1545,7 @@ async function playTimerAlertSound(sound: MacOSAlertSound) {
 }
 
 function TimerAlarmMenu({ position, snapshot, mode, phase, language, onSet, onDismiss, onClose }: {
-  position: { top: number; left: number; origin: "top" | "bottom" };
+  position: { offset: number; left: number; origin: "top" | "bottom" };
   snapshot: TimerSnapshot;
   mode: TimerOptions["mode"];
   phase: TimerPhase;
@@ -1588,6 +1556,8 @@ function TimerAlarmMenu({ position, snapshot, mode, phase, language, onSet, onDi
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useDialogFocus(closeRef);
   const [customOpen, setCustomOpen] = useState(false);
   const [customAmount, setCustomAmount] = useState("20");
   const [customUnit, setCustomUnit] = useState<"hr" | "min" | "sec">("min");
@@ -1637,25 +1607,28 @@ function TimerAlarmMenu({ position, snapshot, mode, phase, language, onSet, onDi
       className={`timer-alarm-popover origin-${position.origin}`}
       role="dialog"
       aria-label={pomodoro ? l(`Set ${phaseName} duration`, `${phaseName} 시간 설정`) : l("Set stopwatch alarm", "스톱워치 알람 설정")}
-      style={{ top: position.top, left: position.left }}
+      style={{
+        [position.origin]: position.offset,
+        left: position.left,
+        maxHeight: `calc(100dvh - ${position.offset + 12}px)`,
+      }}
     >
       <header>
         <div>
-          <span>{pomodoro ? l("Pomodoro duration", "뽀모도로 시간") : l("Alarm", "알람")}</span>
           <strong>{snapshot.alarmTriggered
             ? l("Time's up", "알림 시간입니다")
             : pomodoro
               ? `${phaseName} · ${formatAlarmCountdown(snapshot.durationMs)}`
               : snapshot.alarmRemainingMs !== null
                 ? formatAlarmCountdown(snapshot.alarmRemainingMs)
-                : l("Choose a duration", "시간을 선택하세요")}</strong>
+                : l("Alarm duration", "알람 시간")}</strong>
         </div>
-        <button type="button" aria-label={l("Close alarm menu", "알람 메뉴 닫기")} onClick={onClose}><CloseGlyph /></button>
+        <button ref={closeRef} type="button" aria-label={l("Close alarm menu", "알람 메뉴 닫기")} onClick={onClose}><CloseGlyph /></button>
       </header>
       {snapshot.alarmTriggered && <button type="button" className="timer-alarm-stop" onClick={() => { onDismiss(); onClose(); }}>{l("Stop alert", "알림 끄기")}</button>}
       {!pomodoro && snapshot.alarmArmed && <button type="button" className="timer-alarm-cancel" onClick={() => { onDismiss(); onClose(); }}>{l("Cancel current alarm", "현재 알람 취소")}</button>}
       <div className="timer-alarm-presets" aria-label={pomodoro ? l("Pomodoro duration", "뽀모도로 시간") : l("Alarm duration", "알람 시간")}>{[10, 15, 30, 45, 60].map((minutes) => (
-        <button type="button" key={minutes} onClick={() => { onSet(minutes * 60_000); onClose(); }}><span>{minutes}</span><small>min</small></button>
+        <button type="button" key={minutes} onClick={() => { onSet(minutes * 60_000); onClose(); }}><span>{minutes}</span><small>{l("min", "분")}</small></button>
       ))}</div>
       <button type="button" className={`timer-alarm-custom-toggle ${customOpen ? "selected" : ""}`} aria-expanded={customOpen} onClick={() => { setCustomOpen((current) => !current); setError(""); }}>
         <TimerAlarmGlyph /><span>{l("Custom", "직접 입력")}</span>
@@ -1663,7 +1636,7 @@ function TimerAlarmMenu({ position, snapshot, mode, phase, language, onSet, onDi
       {customOpen && <form className="timer-alarm-custom-form" onSubmit={submitCustomAlarm}>
         <label><span>{l("Time", "시간")}</span><input ref={inputRef} type="number" min="1" max={customUnit === "hr" ? 24 : customUnit === "min" ? 1_440 : 86_400} step="1" value={customAmount} aria-label={l("Custom alarm time", "직접 입력할 알람 시간")} onChange={(event) => { setCustomAmount(event.currentTarget.value); setError(""); }} /></label>
         <select value={customUnit} aria-label={l("Alarm time unit", "알람 시간 단위")} onChange={(event) => { setCustomUnit(event.currentTarget.value as "hr" | "min" | "sec"); setError(""); }}>
-          <option value="hr">hr</option><option value="min">min</option><option value="sec">sec</option>
+          <option value="hr">{l("hr", "시간")}</option><option value="min">{l("min", "분")}</option><option value="sec">{l("sec", "초")}</option>
         </select>
         <button type="submit">{l("Set", "설정")}</button>
         {error && <p role="alert">{error}</p>}
@@ -1701,20 +1674,36 @@ function useTimerController(widgetId: string, optionsValue: TimerOptions, disabl
     return () => window.clearTimeout(hydrationTimer);
   }, [disabled, options, optionsKey, widgetId]);
 
+  const snapshot = useMemo(() => timerSnapshot(runtime, options, now), [now, options, runtime]);
   useEffect(() => {
-    if (disabled || (!runtime.running && runtime.alarmDeadline === null)) return;
-    const interval = window.setInterval(() => {
+    if (disabled) return;
+    let wake: number | undefined;
+    const refresh = () => {
+      window.clearTimeout(wake);
       const timestamp = Date.now();
       setNow(timestamp);
-      setRuntime((current) => {
-        const nextSnapshot = timerSnapshot(current, options, timestamp);
-        if (!nextSnapshot.needsCommit) return current;
-        saveTimerRuntime(widgetId, nextSnapshot.runtime);
-        return nextSnapshot.runtime;
-      });
-    }, 250);
-    return () => window.clearInterval(interval);
-  }, [disabled, options, optionsKey, runtime.alarmDeadline, runtime.running, widgetId]);
+      const next = timerSnapshot(runtime, options, timestamp);
+      if (next.needsCommit) {
+        saveTimerRuntime(widgetId, next.runtime);
+        setRuntime(next.runtime);
+      }
+    };
+    const schedule = () => {
+      window.clearTimeout(wake);
+      const delay = nextTimerDelay(snapshot, now, !document.hidden);
+      if (delay !== null) wake = window.setTimeout(refresh, Math.max(1, now + delay - Date.now()));
+    };
+    const visibility = () => {
+      if (document.hidden) schedule();
+      else refresh();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.clearTimeout(wake);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [disabled, now, options, runtime, snapshot, widgetId]);
 
   const commit = useCallback((update: (current: TimerRuntimeState, timestamp: number) => TimerRuntimeState) => {
     const timestamp = Date.now();
@@ -1728,7 +1717,7 @@ function useTimerController(widgetId: string, optionsValue: TimerOptions, disabl
 
   return {
     options,
-    snapshot: useMemo(() => timerSnapshot(runtime, options, now), [now, options, runtime]),
+    snapshot,
     toggle: useCallback(() => commit((current, timestamp) => toggleTimerRuntime(current, options, timestamp)), [commit, options]),
     reset: useCallback(() => commit((current, timestamp) => resetTimerRuntime(current, options, timestamp)), [commit, options]),
     skip: useCallback(() => commit((current, timestamp) => skipTimerPhase(current, options, timestamp)), [commit, options]),
@@ -1748,8 +1737,8 @@ function TimerFace({ snapshot, options, style, language }: {
   const preset = timerStylePreset(style);
   const layout = preset.layout;
   const display = formatTimerDisplay(snapshot.displayMs, options.mode);
-  const parts = timerParts(snapshot.displayMs);
-  const modeLabel = options.mode === "pomodoro" ? "POMODORO" : "";
+  const parts = timerParts(snapshot.displayMs, options.mode);
+  const modeLabel = options.mode === "pomodoro" ? localized(language, "Pomodoro", "뽀모도로") : "";
   const phaseLabel = options.mode === "pomodoro" ? timerPhaseLabel(snapshot.runtime.phase, language) : "";
   const todayLabel = localized(language, "Today", "오늘");
   const progressStyle = { "--timer-progress": `${snapshot.progress * 360}deg` } as CSSProperties;
@@ -1770,7 +1759,7 @@ function TimerFace({ snapshot, options, style, language }: {
 
   if (layout === "digital-led") {
     return <div className="timer-face timer-face-digital-led">
-      {options.mode === "pomodoro" ? <header><span>{modeLabel}</span><b>{snapshot.runtime.running ? "RUN" : "HOLD"}</b></header> : <header aria-hidden="true" />}
+      {options.mode === "pomodoro" ? <header><span>{modeLabel}</span><b>{snapshot.runtime.running ? localized(language, "Running", "진행 중") : localized(language, "Paused", "일시 정지")}</b></header> : <header aria-hidden="true" />}
       <strong>{display}</strong>
       <div className="timer-led-rail"><i style={{ transform: `scaleX(${snapshot.progress})` }} /></div>
       <footer>{options.mode === "pomodoro" && <span>{phaseLabel}</span>}<b>{todayLabel} {formatTodayWork(snapshot.todayWorkMs, language)}</b></footer>
@@ -1857,7 +1846,7 @@ function TimerWidget({ widgetId, options: optionsValue, style, preview = false }
   const alarmButtonRef = useRef<HTMLButtonElement>(null);
   const alarmSoundGuard = useRef<number | null>(null);
   const [alarmMenuOpen, setAlarmMenuOpen] = useState(false);
-  const [alarmMenuPosition, setAlarmMenuPosition] = useState({ top: 12, left: 12, origin: "top" as "top" | "bottom" });
+  const [alarmMenuPosition, setAlarmMenuPosition] = useState({ offset: 12, left: 12, origin: "top" as "top" | "bottom" });
   const closeAlarmMenu = useCallback(() => setAlarmMenuOpen(false), []);
 
   useEffect(() => {
@@ -1876,11 +1865,12 @@ function TimerWidget({ widgetId, options: optionsValue, style, preview = false }
     const anchor = alarmButtonRef.current?.getBoundingClientRect();
     if (!anchor) return;
     const menuWidth = Math.min(248, window.innerWidth - 24);
-    const estimatedHeight = 432;
-    const origin = window.innerHeight - anchor.bottom >= estimatedHeight ? "top" : "bottom";
-    const top = origin === "top" ? anchor.bottom + 9 : Math.max(12, anchor.top - estimatedHeight - 9);
+    const below = window.innerHeight - anchor.bottom;
+    const origin = below >= anchor.top ? "top" : "bottom";
+    const edge = origin === "top" ? anchor.bottom : window.innerHeight - anchor.top;
+    const offset = Math.max(12, Math.min(edge + 9, window.innerHeight - 220));
     const left = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, anchor.left + anchor.width / 2 - menuWidth / 2));
-    setAlarmMenuPosition({ top, left, origin });
+    setAlarmMenuPosition({ offset, left, origin });
     setAlarmMenuOpen(true);
   };
 
@@ -1905,8 +1895,12 @@ function TimerWidget({ widgetId, options: optionsValue, style, preview = false }
         aria-label={localized(language, `${statusLabel}, ${formatTimerDisplay(snapshot.displayMs, options.mode)}, today ${formatTodayWork(snapshot.todayWorkMs, language)}${alarmStatus ? `, ${alarmStatus}` : ""}`, `${statusLabel}, ${formatTimerDisplay(snapshot.displayMs, options.mode)}, 오늘 ${formatTodayWork(snapshot.todayWorkMs, language)}${alarmStatus ? `, ${alarmStatus}` : ""}`)}
       >
         {snapshot.alarmTriggered && <span className="timer-alarm-live" role="alert">{localized(language, "Alarm time reached", "알림 시간이 되었습니다")}</span>}
+        <div className="timer-small-readout">
+          {options.mode === "pomodoro" && <span>{statusLabel}</span>}
+          <strong>{formatTimerDisplay(snapshot.displayMs, options.mode)}</strong>
+        </div>
         <TimerFace snapshot={snapshot} options={options} style={style} language={language} />
-        {!preview && <div className="timer-controls" aria-label={localized(language, "Timer controls", "타이머 제어")}>
+        {!preview && <div className="timer-controls" role="group" aria-label={localized(language, "Timer controls", "타이머 제어")}>
           <button type="button" className="timer-control-button" aria-label={localized(language, "Reset current timer", "현재 타이머 초기화")} title={localized(language, "Reset", "초기화")} onClick={controller.reset}><TimerResetGlyph /></button>
           <button type="button" className="timer-control-button timer-primary-control" aria-label={snapshot.runtime.running ? localized(language, "Pause timer", "타이머 일시 정지") : localized(language, "Start timer", "타이머 시작")} aria-pressed={snapshot.runtime.running} title={snapshot.runtime.running ? localized(language, "Pause", "일시 정지") : localized(language, "Start", "시작")} onClick={controller.toggle}><TimerPlayGlyph paused={!snapshot.runtime.running} /></button>
           <button
@@ -2034,63 +2028,10 @@ type WidgetContextMenu = {
   y: number;
 };
 
-type WidgetCatalogItem = {
-  type: WidgetType;
-  title: string;
-  titleKo: string;
-  description: string;
-  descriptionKo: string;
-  glyph: string;
-};
-
 type WidgetRenderOverrides = { photoData?: string | null; timerPreview?: boolean };
-
-type GestureKind = "move" | "resize";
-
-type GestureSession = {
-  id: WidgetId;
-  kind: GestureKind;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  latestX: number;
-  latestY: number;
-  origin: WidgetLayoutItem;
-  rowHeight: number;
-  moved: boolean;
-};
-
-type LongPressSession = {
-  id: WidgetId;
-  pointerId: number;
-  startX: number;
-  startY: number;
-  latestX: number;
-  latestY: number;
-  origin: WidgetLayoutItem;
-  target: HTMLElement;
-  timer: number;
-  activated: boolean;
-};
-
-type InteractionView = {
-  id: WidgetId;
-  kind: GestureKind;
-  rect: GridRect;
-  moved: boolean;
-};
 
 type LayoutCollection = Record<LayoutMode, WidgetLayoutItem[]>;
 type CanvasStyle = CSSProperties & { "--grid-cell"?: string; "--grid-row"?: string; "--grid-offset-x"?: string; "--grid-offset-y"?: string };
-
-const LONG_PRESS_DURATION_MS = 1000;
-const WIDGET_DRAG_START_DISTANCE_PX = 5;
-
-function isWidgetGestureControl(target: EventTarget | null) {
-  return target instanceof Element && Boolean(target.closest(
-    "button, input, select, textarea, a, [role='button'], [role='slider'], [data-widget-gesture='ignore']",
-  ));
-}
 
 const LEGACY_LAYOUT_STORAGE_KEY = "my-dashboard.widget-layout.v4";
 const LEGACY_WIDGET_STATE_STORAGE_KEY = "my-dashboard.widgets.v5";
@@ -2118,7 +2059,6 @@ const DEFAULT_WORLD_CLOCK_OPTIONS: WorldClockOptions = {
   mode: "digital",
   zones: ["Asia/Seoul", "America/New_York", "Europe/London", "Asia/Tokyo"],
 };
-const DEFAULT_PHOTO_WIDGET_OPTIONS: PhotoWidgetOptions = { fit: "cover", revision: 0 };
 const DEVICE_TEXT_POSITION_LABELS: Record<DeviceTextPosition, string> = {
   hidden: "표시 안함",
   inside: "그래프 내부",
@@ -2165,30 +2105,6 @@ const WIDGET_LABELS_KO: Record<WidgetType, string> = {
   temperature: "시스템 온도", network: "네트워크", worldClock: "세계 시간", photo: "사진", storage: "저장 공간",
   timer: "스톱워치",
 };
-
-function widgetLabel(type: WidgetType, language: DashboardLanguage) {
-  return localized(language, WIDGET_LABELS[type], WIDGET_LABELS_KO[type]);
-}
-
-const WIDGET_CATALOG: WidgetCatalogItem[] = [
-  { type: "clock", title: "Analog Clock", titleKo: "아날로그 시계", description: "A classic macOS-style clock", descriptionKo: "macOS 스타일의 초침 시계", glyph: "CLOCK" },
-  { type: "digitalClock", title: "Digital Clock", titleKo: "디지털 시계", description: "A large 24-hour clock", descriptionKo: "크고 선명한 24시간 시계", glyph: "12:34" },
-  { type: "date", title: "Date", titleKo: "날짜", description: "Today's date and weekday", descriptionKo: "오늘 날짜와 요일", glyph: "DATE" },
-  { type: "stock", title: "Stocks", titleKo: "주식", description: "Current price and intraday trend", descriptionKo: "현재 지수와 일중 흐름", glyph: "INDEX" },
-  { type: "weather", title: "Seoul Weather", titleKo: "서울 날씨", description: "Current and hourly forecast", descriptionKo: "현재 날씨와 시간별 예보", glyph: "SEOUL" },
-  { type: "music", title: "Now Playing", titleKo: "현재 재생", description: "YouTube Music playback", descriptionKo: "YouTube Music 재생 정보", glyph: "PLAY" },
-  { type: "cpu", title: "CPU", titleKo: "CPU", description: "System and user CPU usage", descriptionKo: "시스템·사용자 CPU 사용량", glyph: "CPU" },
-  { type: "gpu", title: "GPU", titleKo: "GPU", description: "GPU, renderer and tiler usage", descriptionKo: "GPU·렌더·타일러 사용량", glyph: "GPU" },
-  { type: "ram", title: "Memory", titleKo: "메모리", description: "Memory usage and pressure", descriptionKo: "메모리 사용량과 여유 공간", glyph: "RAM" },
-  { type: "battery", title: "Mac Battery", titleKo: "Mac 배터리", description: "MacBook charge status", descriptionKo: "MacBook 배터리와 충전 상태", glyph: "BAT" },
-  { type: "devices", title: "Connected Devices", titleKo: "연결 기기", description: "Bluetooth device batteries", descriptionKo: "Bluetooth 기기 배터리", glyph: "BT" },
-  { type: "temperature", title: "Temperature", titleKo: "시스템 온도", description: "CPU and GPU temperature", descriptionKo: "CPU·GPU 온도와 열 상태", glyph: "TEMP" },
-  { type: "network", title: "Network", titleKo: "네트워크", description: "Connection and live transfer speed", descriptionKo: "연결 상태와 실시간 전송 속도", glyph: "NET" },
-  { type: "worldClock", title: "World Clock", titleKo: "세계 시간", description: "Time in up to four cities", descriptionKo: "최대 4개 도시의 현재 시간", glyph: "WORLD" },
-  { type: "photo", title: "Photo", titleKo: "사진", description: "Display a photo of your choice", descriptionKo: "선택한 사진을 위젯으로 표시", glyph: "PHOTO" },
-  { type: "storage", title: "Storage", titleKo: "저장 공간", description: "Disk usage and free space", descriptionKo: "디스크 사용량과 남은 공간", glyph: "DISK" },
-  { type: "timer", title: "Stopwatch", titleKo: "스톱워치", description: "Track work time or run Pomodoro sessions", descriptionKo: "작업시간 기록과 뽀모도로 세션", glyph: "00:00" },
-];
 
 const DEFAULT_WIDGETS: WidgetInstance[] = [
   { id: "clock", type: "clock", name: WIDGET_LABELS.clock, theme: "graphite", density: "comfortable", pinned: false, clockTheme: "analog-classic" },
@@ -2337,10 +2253,11 @@ function sanitizeInstances(value: unknown): WidgetInstance[] {
 }
 
 function createDefaultLayouts(): LayoutCollection {
+  const ids = DEFAULT_WIDGETS.map(({ id }) => id);
   return {
-    wide: getDefaultLayout("wide"),
-    compact: getDefaultLayout("compact"),
-    mobile: getDefaultLayout("mobile"),
+    wide: sanitizeLayout(undefined, "wide", ids),
+    compact: sanitizeLayout(undefined, "compact", ids),
+    mobile: sanitizeLayout(undefined, "mobile", ids),
   };
 }
 
@@ -2366,10 +2283,6 @@ function FullScreenGlyph({ active = false }: { active?: boolean }) {
 
 function PaletteGlyph() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.2a2 2 0 0 0 1.4-3.4l-.4-.4a1.5 1.5 0 0 1 1.1-2.6H17A4 4 0 0 0 21 10.5C21 6.4 17 3 12 3Z" /><circle cx="7.5" cy="10" r=".8" /><circle cx="10" cy="6.8" r=".8" /><circle cx="14.2" cy="6.8" r=".8" /><circle cx="17" cy="10" r=".8" /></svg>;
-}
-
-function LanguageGlyph() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9S14.4 18.5 12 21c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3Z" /></svg>;
 }
 
 function ResetGlyph() {
@@ -2461,9 +2374,7 @@ function WidgetModal({ title, subtitle, onClose, children, className = "" }: {
 }) {
   const language = useDashboardLanguage();
   const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
+  useDialogFocus(closeRef);
   return (
     <div className="widget-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className={`widget-modal ${className}`} role="dialog" aria-modal="true" aria-label={title}>
@@ -2509,7 +2420,7 @@ function CanvasSpacingModal({ value, onChange, onClose }: {
           <div><i /><i /><i /><i /></div>
         </div>
         <section>
-          <span>{l("PRESETS", "프리셋")}</span>
+          <span>{l("Presets", "프리셋")}</span>
           <div className="canvas-spacing-presets">
             {presetEntries.map(([key, preset]) => {
               const selected = (Object.keys(preset) as (keyof CanvasSpacing)[]).every((edge) => value[edge] === preset[edge]);
@@ -2519,7 +2430,7 @@ function CanvasSpacingModal({ value, onChange, onClose }: {
           </div>
         </section>
         <section>
-          <span>{l("CUSTOM EDGES", "방향별 설정")}</span>
+          <span>{l("Custom margins", "방향별 설정")}</span>
           <div className="canvas-spacing-sliders">
             {edgeEntries.map(([edge, label]) => <label key={edge}>
               <span><strong>{label}</strong><b>{value[edge]}%</b></span>
@@ -2542,33 +2453,33 @@ function CanvasSpacingModal({ value, onChange, onClose }: {
   );
 }
 
-function WidgetSettingsDrawer({ title, dialogLabel, className = "", onClose, onSave, preview, children }: {
+function WidgetSettingsDrawer({ title, dialogLabel, className = "", onClose, onSave, saveDisabled = false, saving = false, preview, children }: {
   title: string;
   dialogLabel?: string;
   className?: string;
   onClose: () => void;
   onSave: () => void;
+  saveDisabled?: boolean;
+  saving?: boolean;
   preview: ReactNode;
   children: ReactNode;
 }) {
   const language = useDashboardLanguage();
   const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    closeRef.current?.focus({ preventScroll: true });
-  }, []);
+  useDialogFocus(closeRef);
 
   return (
-    <div className="settings-drawer-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="settings-drawer-layer" role="presentation" onMouseDown={(event) => { if (!saving && event.target === event.currentTarget) onClose(); }}>
       <aside className={`widget-settings-drawer ${className}`} role="dialog" aria-modal="true" aria-label={dialogLabel ?? `${title} ${localized(language, "Widget Settings", "위젯 설정")}`}>
         <header>
           <div><h2>{title}</h2></div>
-          <button ref={closeRef} type="button" className="drawer-close" aria-label={localized(language, "Close", "닫기")} onClick={onClose}><CloseGlyph /></button>
+          <button ref={closeRef} type="button" disabled={saving} className="drawer-close" aria-label={localized(language, "Close", "닫기")} onClick={onClose}><CloseGlyph /></button>
         </header>
-        <div className="drawer-widget-preview" aria-label={localized(language, "Current settings preview", "현재 설정 미리보기")}>{preview}</div>
-        <div className="drawer-settings-list">{children}</div>
+        <div className="drawer-widget-preview" inert aria-label={localized(language, "Current settings preview", "현재 설정 미리보기")}>{preview}</div>
+        <div className="drawer-settings-list" inert={saving}>{children}</div>
         <footer className="drawer-actions">
-          <button type="button" onClick={onClose}>{localized(language, "Cancel", "취소")}</button>
-          <button type="button" className="primary" onClick={onSave}>{localized(language, "Save", "저장")}</button>
+          <button type="button" disabled={saving} onClick={onClose}>{localized(language, "Cancel", "취소")}</button>
+          <button type="button" className="primary" disabled={saving || saveDisabled} onClick={onSave}>{localized(language, "Save", "저장")}</button>
         </footer>
       </aside>
     </div>
@@ -2602,28 +2513,6 @@ function ClockThemeDrawer({ type, title, value, onChange, onClose, onSave, previ
 }) {
   const language = useDashboardLanguage();
   const presets = clockThemesFor(type);
-  const descriptionEn: Record<ClockThemeId, string> = {
-    "analog-classic": "Twelve numerals with minute ticks",
-    "analog-midnight": "Numberless precision indexes",
-    "analog-ivory": "Roman numerals on a double dial",
-    "analog-forest": "Geometric color fields and bold type",
-    "analog-solar": "3-6-9 numerals with a triangle index",
-    "analog-neon": "Dot indexes with orbital rings",
-    "analog-studio": "Concentric precision minute tracks",
-    "analog-ocean": "Mixed Roman and Arabic numerals",
-    "analog-rose": "An octagonal decorative dial",
-    "analog-mono": "A rounded square clock frame",
-    "digital-clean": "Vertical date, time, and location",
-    "digital-midnight": "Separate hour and minute panels",
-    "digital-terminal": "A command-line system clock",
-    "digital-flip": "Four mechanical flip cards",
-    "digital-ivory": "Serif numerals in an editorial layout",
-    "digital-neon": "Outlined digits with neon seconds",
-    "digital-glass": "Time inside a radial seconds ring",
-    "digital-amber": "Modular instrument readouts",
-    "digital-mono": "Only the essential time remains",
-    "digital-aurora": "Time expressed with words",
-  };
   return (
     <WidgetSettingsDrawer
       title={title}
@@ -2641,11 +2530,12 @@ function ClockThemeDrawer({ type, title, value, onChange, onClose, onSave, previ
               role="radio"
               className={value === preset.id ? "selected" : ""}
               aria-checked={value === preset.id}
+              tabIndex={value === preset.id ? 0 : -1}
               key={preset.id}
               onClick={() => onChange(preset.id)}
             >
               <ClockThemeSample type={type} theme={preset.id} />
-              <span><strong>{preset.name}</strong><small>{localized(language, descriptionEn[preset.id], preset.description)}</small></span>
+              <span><strong>{localized(language, preset.name, preset.nameKo)}</strong></span>
               <i className="theme-selected-mark" aria-hidden="true"><EditGlyph done /></i>
             </button>
           ))}
@@ -2687,17 +2577,18 @@ function TimerStyleDrawer({ title, value, onChange, onClose, onSave, preview }: 
       {(["digital", "analog"] as const).map((kind) => (
         <section className="drawer-settings-section clock-theme-section timer-style-section" aria-label={kind === "digital" ? l("Digital timer styles", "디지털 타이머 스타일") : l("Analog timer styles", "아날로그 타이머 스타일")} key={kind}>
           <div className="clock-theme-grid timer-style-grid" role="radiogroup" aria-label={kind === "digital" ? l("Digital timer styles", "디지털 타이머 스타일") : l("Analog timer styles", "아날로그 타이머 스타일")}>
-            {timerStylesFor(kind).map((preset) => (
+            {timerStylesFor(kind).map((preset, index, group) => (
               <button
                 type="button"
                 role="radio"
                 className={value === preset.id ? "selected" : ""}
                 aria-checked={value === preset.id}
+                tabIndex={value === preset.id || (index === 0 && !group.some((item) => item.id === value)) ? 0 : -1}
                 key={preset.id}
                 onClick={() => onChange(preset.id)}
               >
                 <TimerStyleSample style={preset.id} />
-                <span><strong>{l(preset.name, preset.nameKo)}</strong><small>{l(preset.description, preset.descriptionKo)}</small></span>
+                <span><strong>{l(preset.name, preset.nameKo)}</strong></span>
                 <i className="theme-selected-mark" aria-hidden="true"><EditGlyph done /></i>
               </button>
             ))}
@@ -2708,45 +2599,80 @@ function TimerStyleDrawer({ title, value, onChange, onClose, onSave, preview }: 
   );
 }
 
-function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDeviceIconChange }: {
-  renderWidget: (widget: WidgetInstance, overrides?: WidgetRenderOverrides) => ReactNode;
-  deviceProfiles: DeviceProfiles;
-  bluetoothDevices: BluetoothDevice[];
-  onDeviceIconChange: (id: string, icon: DeviceIconType) => void;
-}) {
+function usePhotoDraft(language: DashboardLanguage) {
+  const [photoDraftData, setPhotoDraftData] = useState<string | null | undefined>(undefined);
+  const photoImport = useRef<AbortController | null>(null);
+  const [photoSaving, setPhotoSaving] = useState(false);
+  const [photoDraftBusy, setPhotoDraftBusy] = useState(false);
+  const [photoDraftError, setPhotoDraftError] = useState<string | null>(null);
+  const clearPhotoDraft = useCallback(() => {
+    photoImport.current?.abort();
+    photoImport.current = null;
+    setPhotoDraftBusy(false);
+    setPhotoDraftData(undefined);
+    setPhotoDraftError(null);
+  }, []);
+  useEffect(() => () => { photoImport.current?.abort(); }, []);
+
+  const selectPhoto = async (file: File) => {
+    if (!file.type.startsWith("image/") || file.size > MAX_PHOTO_BYTES) {
+      setPhotoDraftError(localized(language, "Select an image of 30 MB or less.", "30MB 이하 이미지를 선택하세요."));
+      return false;
+    }
+    photoImport.current?.abort();
+    const controller = new AbortController();
+    photoImport.current = controller;
+    setPhotoDraftBusy(true);
+    setPhotoDraftError(null);
+    try {
+      const data = await preparePhotoAsset(file, controller.signal);
+      if (controller.signal.aborted) return false;
+      setPhotoDraftData(data);
+      return true;
+    } catch {
+      if (!controller.signal.aborted) {
+        setPhotoDraftError(localized(language, "This image could not be opened.", "이미지를 열 수 없습니다."));
+      }
+      return false;
+    } finally {
+      if (photoImport.current === controller) {
+        photoImport.current = null;
+        setPhotoDraftBusy(false);
+      }
+    }
+  };
+  return { photoDraftData, setPhotoDraftData, photoSaving, setPhotoSaving, photoDraftBusy,
+    photoDraftError, setPhotoDraftError, clearPhotoDraft, selectPhoto };
+}
+
+function WidgetCanvas() {
   const language = useDashboardLanguage();
   const l = <T,>(english: T, korean: T) => localized(language, english, korean);
   const canvasRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-  const gestureRef = useRef<GestureSession | null>(null);
-  const longPressRef = useRef<LongPressSession | null>(null);
-  const liveRectRef = useRef<GridRect | null>(null);
-  const pendingPointRef = useRef<{ x: number; y: number } | null>(null);
-  const frameRef = useRef<number | null>(null);
   const controlsHideTimerRef = useRef<number | null>(null);
   const controlsLastMovementRef = useRef(0);
   const controlsVisibleRef = useRef(true);
-  const undoRef = useRef<{ mode: LayoutMode; layout: WidgetLayoutItem[] } | null>(null);
+  const [history, setHistory] = useState<Partial<Record<LayoutMode, WidgetLayoutItem[][]>>>({});
   const measuredWidthRef = useRef(1200);
   const measuredHeightRef = useRef(760);
   const [canvasWidth, setCanvasWidth] = useState(1200);
   const [availableCanvasHeight, setAvailableCanvasHeight] = useState(760);
   const [editing, setEditing] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [storageWarning, setStorageWarning] = useState(false);
+  const canPersist = useRef(true);
   const [instances, setInstances] = useState<WidgetInstance[]>(copyDefaultWidgets);
   const [layouts, setLayouts] = useState<LayoutCollection>(createDefaultLayouts);
   const [background, setBackground] = useState<BackgroundSettings>(() => sanitizeBackgroundSettings(DEFAULT_BACKGROUND_SETTINGS));
   const [canvasSpacing, setCanvasSpacing] = useState<CanvasSpacingCollection>(() => createCanvasSpacingCollection());
-  const [interaction, setInteraction] = useState<InteractionView | null>(null);
-  const [notice, setNotice] = useState("Widget editing is ready.");
-  const [undoMode, setUndoMode] = useState<LayoutMode | null>(null);
+  const [notice, setNotice] = useState("");
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [settingsId, setSettingsId] = useState<WidgetId | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<WidgetDraft | null>(null);
   const [settingsMode, setSettingsMode] = useState<WidgetEditorMode>("edit");
-  const [photoDraftData, setPhotoDraftData] = useState<string | null | undefined>(undefined);
-  const [photoDraftBusy, setPhotoDraftBusy] = useState(false);
-  const [photoDraftError, setPhotoDraftError] = useState<string | null>(null);
+  const { photoDraftData, setPhotoDraftData, photoSaving, setPhotoSaving, photoDraftBusy,
+    photoDraftError, setPhotoDraftError, clearPhotoDraft, selectPhoto } = usePhotoDraft(language);
   const [clockThemeEditorId, setClockThemeEditorId] = useState<WidgetId | null>(null);
   const [clockThemeDraft, setClockThemeDraft] = useState<ClockThemeId | null>(null);
   const [timerStyleEditorId, setTimerStyleEditorId] = useState<WidgetId | null>(null);
@@ -2755,19 +2681,126 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
   const [deleteId, setDeleteId] = useState<WidgetId | null>(null);
   const [backgroundEditorOpen, setBackgroundEditorOpen] = useState(false);
   const [spacingEditorOpen, setSpacingEditorOpen] = useState(false);
-  const [pinnedLayoutMetrics, setPinnedLayoutMetrics] = useState<{ key: string; gridUnit: number; offsetX: number; offsetY: number } | null>(null);
+  const [pinnedGrid, setPinnedGrid] = useState<CanvasGrid | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
-  const [pressingId, setPressingId] = useState<WidgetId | null>(null);
+  const [reconfiguring, setReconfiguring] = useState(false);
+  const [expandedId, setExpandedId] = useState<WidgetId | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
   const { isFullScreen, toggleFullScreen } = useFullScreenControl();
 
+  const { renderWidget, deviceProfiles, bluetoothDevices, onDeviceIconChange } = useWidgetData(instances, hydrated && !onboardingOpen);
   const mode = modeForWidth(canvasWidth);
   const columns = GRID_COLUMNS[mode];
   const layout = layouts[mode];
   const pinnedIds = useMemo(() => instances.filter((widget) => widget.pinned).map((widget) => widget.id), [instances]);
   const pinnedIdSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const gutter = Math.max(12, Math.min(22, canvasWidth * 0.014));
+
+  const grid = useMemo(() => measureGrid(
+    layout, columns, canvasWidth, availableCanvasHeight, gutter, canvasSpacing[mode],
+    pinnedIds.length ? pinnedGrid : null,
+  ), [layout, columns, canvasWidth, availableCanvasHeight, gutter, canvasSpacing, mode, pinnedIds.length, pinnedGrid]);
+  const { unit: gridUnit, offsetX, offsetY } = grid;
+  const canvasHeight = Math.floor(availableCanvasHeight);
+  const undoStack = history[mode];
+  const undoAvailable = Boolean(undoStack?.length);
+
+  const commitLayout = useCallback((next: WidgetLayoutItem[], message: string) => {
+    if (sameLayout(layout, next)) return;
+    if (pinnedIds.length) setPinnedGrid(fitsGrid(next, grid) ? grid : null);
+    setHistory((current) => ({ ...current, [mode]: [...(current[mode] ?? []).slice(-19), layout] }));
+    setLayouts((current) => ({ ...current, [mode]: next }));
+    setNotice(message);
+  }, [grid, layout, mode, pinnedIds.length]);
+
+  const undoLayoutChange = useCallback(() => {
+    const previous = undoStack?.at(-1);
+    if (!previous) return;
+    setHistory((current) => ({ ...current, [mode]: current[mode]?.slice(0, -1) }));
+    setLayouts((current) => ({ ...current, [mode]: previous }));
+    setNotice(localized(language, "Layout restored.", "배치를 되돌렸습니다."));
+  }, [language, mode, undoStack]);
+
+  const nameForId = useCallback((id: WidgetId) => (
+    instances.find((widget) => widget.id === id)?.name ?? localized(language, "Widget", "위젯")
+  ), [instances, language]);
+
+  function commitDrop(drop: DropPreview, kind: GestureKind) {
+    const name = nameForId(drop.target.id);
+    commitLayout(drop.layout, kind === "move"
+      ? l(`Moved ${name}.`, `${name} 위젯을 이동했습니다.`)
+      : l(`Resized ${name}.`, `${name} 위젯 크기를 변경했습니다.`));
+  }
+
+  const blocked = () => setNotice(l("Unpin the widget to move or resize it.", "위젯 고정을 해제하면 이동하거나 크기를 바꿀 수 있습니다."));
+  const { begin, move, finish, cancel, pressingId, preview: drop } = useWidgetGesture({
+    editing, grid, layout, pins: pinnedIds, onEdit: () => setEditing(true), onBlocked: blocked, onCommit: commitDrop,
+  });
+  const previewById = useMemo(() => {
+    const visible = drop && fitsGrid(drop.layout, grid) ? drop.layout : layout;
+    return new Map(visible.map((item) => [item.id, item]));
+  }, [drop, layout, grid]);
+  const widgetContents = useMemo(() => new Map(instances.map((widget) => [widget.id, renderWidget(widget)])), [instances, renderWidget]);
+
+  const pixelStyle = (rect: GridRect): CSSProperties => ({
+    width: `var(--resize-width, ${Math.max(1, rect.w * gridUnit - gutter)}px)`,
+    height: `var(--resize-height, ${Math.max(1, rect.h * gridUnit - gutter)}px)`,
+    transform: `translate3d(${offsetX + rect.x * gridUnit}px, ${offsetY + rect.y * gridUnit}px, 0) var(--drag-offset, translate3d(0, 0, 0))`,
+  });
+
+  // Enlarge the existing card without mounting a second timer or media client.
+  useEffect(() => {
+    if (!expandedId) return;
+    const close = () => setExpandedId(null);
+    const outside = (event: Event) => {
+      if (event.target instanceof Element && !event.target.closest(".is-expanded, .timer-alarm-popover")) close();
+    };
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || document.querySelector(".timer-alarm-popover")) return;
+      canvasRef.current?.querySelector<HTMLButtonElement>(".is-expanded .widget-expand")?.focus();
+      close();
+    };
+    document.addEventListener("keydown", dismiss, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("keydown", dismiss, true);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      window.removeEventListener("resize", close);
+    };
+  }, [expandedId]);
+
+  const toggleWidgetPin = (id: WidgetId) => {
+    const widget = instances.find((candidate) => candidate.id === id);
+    if (!widget) return;
+    cancel();
+    setPinnedGrid(!widget.pinned || pinnedIds.length > 1 ? grid : null);
+    setHistory({});
+    setInstances((current) => current.map((candidate) => candidate.id === id ? { ...candidate, pinned: !candidate.pinned } : candidate));
+    setNotice(widget.pinned
+      ? l(`Unpinned ${widget.name}.`, `${widget.name} 위젯 고정을 해제했습니다.`)
+      : l(`Pinned ${widget.name}.`, `${widget.name} 위젯 위치를 고정했습니다.`));
+  };
+
+  const changeWithKeyboard = (event: ReactKeyboardEvent<HTMLElement>, id: WidgetId) => {
+    if (!editing || event.target !== event.currentTarget || event.altKey || event.metaKey || event.ctrlKey) return;
+    const direction = {
+      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+    }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    cancel();
+    const item = layout.find((candidate) => candidate.id === id);
+    if (!item) return;
+    const kind = event.shiftKey ? "resize" : "move";
+    const rect = projectGesture(item, kind, grid, direction[0] * gridUnit, direction[1] * gridUnit);
+    const next = previewDrop(layout, item, rect, columns, pinnedIds);
+    if (next.blocked) blocked();
+    else commitDrop(next, kind);
+  };
 
   const scheduleControlsIdleCheck = useCallback(() => {
     if (controlsHideTimerRef.current !== null) return;
@@ -2796,11 +2829,11 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
 
   useEffect(() => {
     revealControls();
-    window.addEventListener("mousemove", revealControls, { passive: true });
-    window.addEventListener("mousedown", revealControls, { passive: true });
+    window.addEventListener("pointermove", revealControls, { passive: true });
+    window.addEventListener("pointerdown", revealControls, { passive: true });
     return () => {
-      window.removeEventListener("mousemove", revealControls);
-      window.removeEventListener("mousedown", revealControls);
+      window.removeEventListener("pointermove", revealControls);
+      window.removeEventListener("pointerdown", revealControls);
       if (controlsHideTimerRef.current !== null) {
         window.clearTimeout(controlsHideTimerRef.current);
         controlsHideTimerRef.current = null;
@@ -2822,11 +2855,9 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       const widthChanged = Math.abs(nextWidth - measuredWidthRef.current) >= 0.5;
       const heightChanged = Math.abs(nextHeight - measuredHeightRef.current) >= 0.5;
       if (!widthChanged && !heightChanged) return;
+      cancel();
       if (widthChanged) {
         measuredWidthRef.current = nextWidth;
-        gestureRef.current = null;
-        liveRectRef.current = null;
-        setInteraction(null);
         setCanvasWidth(nextWidth);
       }
       if (heightChanged) {
@@ -2848,54 +2879,53 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       window.visualViewport?.removeEventListener("resize", scheduleSizeUpdate);
       if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame);
     };
-  }, []);
-
-  useEffect(() => () => {
-    const session = longPressRef.current;
-    if (session) window.clearTimeout(session.timer);
-  }, []);
+  }, [cancel]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      let existing = false;
       try {
-        const saved = window.localStorage.getItem(WIDGET_STATE_STORAGE_KEY);
-        if (saved) {
-          const value = JSON.parse(saved) as { instances?: unknown; layouts?: Partial<Record<LayoutMode, unknown>>; background?: unknown; canvasSpacing?: Partial<Record<LayoutMode, unknown>> };
+        const saved = window.localStorage.getItem(WIDGET_STATE_STORAGE_KEY)
+          ?? window.localStorage.getItem(LEGACY_WIDGET_STATE_STORAGE_KEY);
+        const legacy = saved === null ? window.localStorage.getItem(LEGACY_LAYOUT_STORAGE_KEY) : null;
+        existing = saved !== null || legacy !== null;
+        if (existing) {
+          // A missing onboarding flag must not send an existing user through
+          // a wizard that replaces their dashboard. Keep old keys as backups.
+          const value: {
+            instances?: unknown;
+            layouts?: Partial<Record<LayoutMode, unknown>> & { layouts?: Partial<Record<LayoutMode, unknown>> };
+            background?: unknown;
+            canvasSpacing?: Partial<Record<LayoutMode, unknown>>;
+          } = saved !== null ? JSON.parse(saved) : {
+            instances: copyDefaultWidgets(),
+            layouts: JSON.parse(legacy!),
+          };
+          if (!Array.isArray(value?.instances)) throw new Error("Invalid widget list");
           const nextInstances = sanitizeInstances(value.instances);
+          if (value.instances.length && !nextInstances.length) throw new Error("Unreadable widget list");
+          if (nextInstances.length !== value.instances.length) {
+            canPersist.current = false;
+            setStorageWarning(true);
+          }
           const ids = nextInstances.map((widget) => widget.id);
+          const stored = value.layouts?.layouts ?? value.layouts;
+          const layouts: Partial<Record<LayoutMode, unknown>> | undefined = Array.isArray(stored) ? { wide: stored } : stored;
           setInstances(nextInstances);
           setLayouts({
-            wide: sanitizeLayout(value.layouts?.wide, "wide", ids),
-            compact: sanitizeLayout(value.layouts?.compact, "compact", ids),
-            mobile: sanitizeLayout(value.layouts?.mobile, "mobile", ids),
+            wide: sanitizeLayout(layouts?.wide, "wide", ids),
+            compact: sanitizeLayout(layouts?.compact, "compact", ids),
+            mobile: sanitizeLayout(layouts?.mobile, "mobile", ids),
           });
           setBackground(sanitizeBackgroundSettings(value.background));
           setCanvasSpacing(createCanvasSpacingCollection(value.canvasSpacing));
-        } else {
-          const previousWidgetState = window.localStorage.getItem(LEGACY_WIDGET_STATE_STORAGE_KEY);
-          if (previousWidgetState) {
-            const value = JSON.parse(previousWidgetState) as { instances?: unknown };
-            const nextInstances = sanitizeInstances(value.instances);
-            const ids = nextInstances.map((widget) => widget.id);
-            setInstances(nextInstances);
-            setLayouts({
-              wide: sanitizeLayout(undefined, "wide", ids),
-              compact: sanitizeLayout(undefined, "compact", ids),
-              mobile: sanitizeLayout(undefined, "mobile", ids),
-            });
-          } else {
-            const legacy = window.localStorage.getItem(LEGACY_LAYOUT_STORAGE_KEY);
-            if (legacy) setLayouts(createDefaultLayouts());
-          }
         }
+        setOnboardingOpen(!existing && window.localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "complete");
       } catch {
-        // A corrupt local preference should never prevent the dashboard from rendering.
+        canPersist.current = false;
+        setStorageWarning(true);
+        setOnboardingOpen(!existing);
       } finally {
-        try {
-          setOnboardingOpen(window.localStorage.getItem(ONBOARDING_STORAGE_KEY) !== "complete");
-        } catch {
-          setOnboardingOpen(true);
-        }
         setHydrated(true);
       }
     }, 0);
@@ -2903,9 +2933,14 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
-    window.localStorage.setItem(WIDGET_STATE_STORAGE_KEY, JSON.stringify({ instances, layouts, background, canvasSpacing }));
-  }, [background, canvasSpacing, hydrated, instances, layouts]);
+    if (!hydrated || onboardingOpen || !canPersist.current) return;
+    try {
+      window.localStorage.setItem(WIDGET_STATE_STORAGE_KEY, JSON.stringify({ instances, layouts, background, canvasSpacing }));
+    } catch {
+      const timer = window.setTimeout(() => setStorageWarning(true), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [background, canvasSpacing, hydrated, instances, layouts, onboardingOpen]);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--dashboard-background", backgroundToCSS(background));
@@ -2913,10 +2948,6 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       document.documentElement.style.removeProperty("--dashboard-background");
     };
   }, [background]);
-
-  useEffect(() => () => {
-    if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
-  }, []);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -2940,8 +2971,27 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (onboardingOpen) {
+        if (event.key === "Escape" && reconfiguring) {
+          setOnboardingOpen(false);
+          setReconfiguring(false);
+          setPreferencesOpen(true);
+        }
+        return;
+      }
+      if (editing && (event.metaKey || event.ctrlKey) && !event.shiftKey &&
+          event.key.toLowerCase() === "z" && !document.querySelector('[aria-modal="true"], [role="menu"]') &&
+          !(event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true]"))) {
+        event.preventDefault();
+        if (!cancel()) undoLayoutChange();
+        return;
+      }
       if (event.key !== "Escape") return;
-      if (contextMenu) {
+      if (cancel()) {
+        event.preventDefault();
+        setNotice(localized(language, "Edit cancelled.", "편집을 취소했습니다."));
+      } else if (contextMenu) {
         setContextMenu(null);
       } else if (clockThemeEditorId) {
         setClockThemeEditorId(null);
@@ -2949,6 +2999,8 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       } else if (timerStyleEditorId) {
         setTimerStyleEditorId(null);
         setTimerStyleDraft(null);
+      } else if (spacingEditorOpen) {
+        setSpacingEditorOpen(false);
       } else if (backgroundEditorOpen) {
         setBackgroundEditorOpen(false);
       } else if (deleteId) {
@@ -2956,6 +3008,8 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       } else if (preferencesOpen) {
         setPreferencesOpen(false);
       } else if (settingsId) {
+        if (photoSaving) return;
+        clearPhotoDraft();
         setSettingsId(null);
         setSettingsDraft(null);
         setSettingsMode("edit");
@@ -2968,21 +3022,19 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [backgroundEditorOpen, clockThemeEditorId, contextMenu, deleteId, editing, galleryOpen, language, preferencesOpen, settingsId, timerStyleEditorId]);
+  }, [onboardingOpen, reconfiguring, cancel, clearPhotoDraft, photoSaving, undoLayoutChange, spacingEditorOpen, backgroundEditorOpen, clockThemeEditorId, contextMenu, deleteId, editing, galleryOpen, language, preferencesOpen, settingsId, timerStyleEditorId]);
 
   const deviceProfileList = useMemo(
     () => Object.values(deviceProfiles).sort((a, b) => a.name.localeCompare(b.name, "ko")),
     [deviceProfiles],
   );
 
-  const nameForId = useCallback((id: WidgetId) => (
-    instances.find((widget) => widget.id === id)?.name ?? localized(language, "Widget", "위젯")
-  ), [instances, language]);
-
   const changeLanguage = useCallback((nextLanguage: DashboardLanguage) => {
     setDashboardLanguage(nextLanguage);
-    const defaultNames = new Set([...Object.values(WIDGET_LABELS), ...Object.values(WIDGET_LABELS_KO)]);
-    setInstances((current) => current.map((widget) => defaultNames.has(widget.name)
+    setInstances((current) => current.map((widget) => [
+      WIDGET_LABELS[widget.type], WIDGET_LABELS_KO[widget.type],
+      widgetLabel(widget.type, "en"), widgetLabel(widget.type, "ko"),
+    ].includes(widget.name)
       ? { ...widget, name: widgetLabel(widget.type, nextLanguage) }
       : widget));
   }, []);
@@ -2993,11 +3045,14 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       ? createCreatorWidgets(result.language)
       : createInitialWidgets(result.widgetTypes, result.language);
     changeLanguage(result.language);
+    setHistory({});
+    setPinnedGrid(null);
     setInstances(nextWidgets);
     setLayouts(creatorPreset ? createCreatorLayouts() : createLayoutsForWidgets(nextWidgets));
     setBackground(sanitizeBackgroundSettings(result.background));
     setCanvasSpacing(createCanvasSpacingCollection());
     setEditing(false);
+    setReconfiguring(false);
     setOnboardingOpen(false);
     setPreferencesOpen(false);
     try {
@@ -3008,50 +3063,25 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
     setNotice(localized(result.language, "Your dashboard is ready.", "대시보드 준비가 완료되었습니다."));
   }, [changeLanguage]);
 
-  const addWidget = useCallback((type: WidgetType, source?: WidgetInstance) => {
+  const addWidget = useCallback((type: WidgetType) => {
     const id = createWidgetId(type);
-    const instance: WidgetInstance = {
-      id,
-      type,
-      name: source?.name ? `${source.name} ${localized(language, "Copy", "복사본")}`.slice(0, 40) : widgetLabel(type, language),
-      theme: source?.theme ?? "graphite",
-      density: source?.density ?? "comfortable",
-      pinned: false,
-      clockTheme: isClockWidgetType(type)
-        ? sanitizeClockTheme(type, source?.clockTheme)
-        : undefined,
-      deviceOptions: type === "devices"
-        ? { ...(source?.deviceOptions ?? DEFAULT_DEVICE_WIDGET_OPTIONS) }
-        : undefined,
-      stockSymbol: type === "stock" ? (source?.stockSymbol ?? "^KS11") : undefined,
-      worldClockOptions: type === "worldClock"
-        ? sanitizeWorldClockOptions(source?.worldClockOptions)
-        : undefined,
-      photoOptions: type === "photo"
-        ? { ...sanitizePhotoWidgetOptions(source?.photoOptions, id), revision: (source?.photoOptions?.revision ?? 0) + (source ? 1 : 0) }
-        : undefined,
-      timerOptions: type === "timer" ? sanitizeTimerOptions(source?.timerOptions) : undefined,
-      timerStyle: type === "timer" ? sanitizeTimerStyle(source?.timerStyle) : undefined,
-    };
-    if (type === "photo" && source) {
-      void copyPhotoAsset(source.id, id).catch(() => undefined);
-    }
+    const [defaults] = createInitialWidgets([type], language);
+    const instance: WidgetInstance = { ...defaults, id };
+    if (type === "photo") instance.photoOptions = sanitizePhotoWidgetOptions(undefined, id);
     setInstances((current) => [...current, instance]);
     setLayouts((current) => ({
       wide: appendWidgetLayout(current.wide, id, type, "wide"),
       compact: appendWidgetLayout(current.compact, id, type, "compact"),
       mobile: appendWidgetLayout(current.mobile, id, type, "mobile"),
     }));
-    undoRef.current = null;
-    setUndoMode(null);
+    setHistory({});
     setGalleryOpen(false);
     setEditing(true);
     setNotice(localized(language, `Added ${instance.name}.`, `${instance.name} 위젯을 추가했습니다.`));
   }, [language]);
 
   const openSettings = useCallback((widget: WidgetInstance, mode: WidgetEditorMode = "edit") => {
-    setPhotoDraftData(undefined);
-    setPhotoDraftError(null);
+    clearPhotoDraft();
     setSettingsMode(mode);
     setSettingsId(widget.id);
     setSettingsDraft({
@@ -3074,7 +3104,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       timerOptions: widget.type === "timer" ? sanitizeTimerOptions(widget.timerOptions) : undefined,
       timerStyle: widget.type === "timer" ? sanitizeTimerStyle(widget.timerStyle) : undefined,
     });
-  }, []);
+  }, [clearPhotoDraft]);
 
   const openClockThemeEditor = useCallback((widget: WidgetInstance) => {
     if (!isClockWidgetType(widget.type)) return;
@@ -3103,339 +3133,27 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
   const removeWidget = useCallback((id: WidgetId) => {
     const name = nameForId(id);
     setInstances((current) => current.filter((widget) => widget.id !== id));
-    void deletePhotoAsset(id).catch(() => undefined);
-    deleteTimerRuntime(id);
+    if (canPersist.current && widgetTypeFromId(id) === "photo") {
+      void deletePhotoAsset(id).catch(() => setStorageWarning(true));
+    }
+    if (canPersist.current && widgetTypeFromId(id) === "timer") deleteTimerRuntime(id);
     setLayouts((current) => ({
       wide: current.wide.filter((item) => item.id !== id),
       compact: current.compact.filter((item) => item.id !== id),
       mobile: current.mobile.filter((item) => item.id !== id),
     }));
-    undoRef.current = null;
-    setUndoMode(null);
+    setHistory({});
     setSettingsId(null);
     setSettingsDraft(null);
     setSettingsMode("edit");
-    setPhotoDraftData(undefined);
-    setPhotoDraftError(null);
+    clearPhotoDraft();
     setClockThemeEditorId(null);
     setClockThemeDraft(null);
     setTimerStyleEditorId(null);
     setTimerStyleDraft(null);
     setDeleteId(null);
     setNotice(localized(language, `Removed ${name}.`, `${name} 위젯을 삭제했습니다.`));
-  }, [language, nameForId]);
-
-  const previewLayout = useMemo(() => {
-    if (!interaction?.moved) return layout;
-    const moved = { id: interaction.id, ...snapRect(interaction.rect, interaction.id, columns) };
-    return resolveLayout(layout, moved, columns, pinnedIds);
-  }, [columns, interaction, layout, pinnedIds]);
-
-  const previewById = useMemo(
-    () => new Map(previewLayout.map((item) => [item.id, item])),
-    [previewLayout],
-  );
-
-  const maximumBottom = Math.max(
-    ...previewLayout.map((item) => item.y + item.h),
-    interaction ? interaction.rect.y + interaction.rect.h : 0,
-  );
-  const spacingInsets = canvasSpacingInsets(canvasSpacing[mode], canvasWidth, availableCanvasHeight);
-  const spacingWidth = Math.max(1, canvasWidth - spacingInsets.left - spacingInsets.right);
-  const spacingHeight = Math.max(1, availableCanvasHeight - spacingInsets.top - spacingInsets.bottom);
-  const naturalGridUnit = Math.min(spacingWidth / columns, fittedRowHeight(spacingHeight, maximumBottom, gutter));
-  const centeredLayout = interaction?.moved ? layout : previewLayout;
-  const centeredOffset = centeredLayoutOffset(centeredLayout, naturalGridUnit, gutter, spacingWidth, spacingHeight);
-  const naturalOffsetX = spacingInsets.left + centeredOffset.x;
-  const naturalOffsetY = spacingInsets.top + centeredOffset.y;
-  const layoutMetricsKey = [
-    mode,
-    canvasWidth.toFixed(1),
-    availableCanvasHeight.toFixed(1),
-    canvasSpacing[mode].top,
-    canvasSpacing[mode].right,
-    canvasSpacing[mode].bottom,
-    canvasSpacing[mode].left,
-  ].join(":");
-  const activePinnedLayoutMetrics = pinnedIds.length && pinnedLayoutMetrics?.key === layoutMetricsKey
-    ? pinnedLayoutMetrics
-    : null;
-  const gridUnit = activePinnedLayoutMetrics?.gridUnit ?? naturalGridUnit;
-  const offsetX = activePinnedLayoutMetrics?.offsetX ?? naturalOffsetX;
-  const offsetY = activePinnedLayoutMetrics?.offsetY ?? naturalOffsetY;
-  const canvasHeight = Math.floor(availableCanvasHeight);
-
-  const capturePinnedLayoutMetrics = useCallback(() => {
-    setPinnedLayoutMetrics({
-      key: layoutMetricsKey,
-      gridUnit: naturalGridUnit,
-      offsetX: naturalOffsetX,
-      offsetY: naturalOffsetY,
-    });
-  }, [layoutMetricsKey, naturalGridUnit, naturalOffsetX, naturalOffsetY]);
-
-  const toggleWidgetPin = useCallback((id: WidgetId) => {
-    const widget = instances.find((candidate) => candidate.id === id);
-    if (!widget) return;
-    const nextPinned = !widget.pinned;
-    if (nextPinned) capturePinnedLayoutMetrics();
-    else if (pinnedIds.length === 1) setPinnedLayoutMetrics(null);
-    setInstances((current) => current.map((candidate) => candidate.id === id ? { ...candidate, pinned: nextPinned } : candidate));
-    setNotice(nextPinned
-      ? localized(language, `Pinned ${widget.name} in place.`, `${widget.name} 위젯 위치를 고정했습니다.`)
-      : localized(language, `Unpinned ${widget.name}.`, `${widget.name} 위젯 고정을 해제했습니다.`));
-  }, [capturePinnedLayoutMetrics, instances, language, pinnedIds.length]);
-
-  const pixelStyle = useCallback((rect: GridRect, active = false): CSSProperties => ({
-    width: Math.max(1, rect.w * gridUnit - gutter),
-    height: Math.max(1, rect.h * gridUnit - gutter),
-    transform: `translate3d(${offsetX + rect.x * gridUnit}px, ${offsetY + rect.y * gridUnit}px, 0)${active ? " scale(1.012)" : ""}`,
-  }), [gridUnit, gutter, offsetX, offsetY]);
-
-  const applyGesturePoint = useCallback((clientX: number, clientY: number) => {
-    const session = gestureRef.current;
-    if (!session) return;
-    session.latestX = clientX;
-    session.latestY = clientY;
-    const deltaX = clientX - session.startX;
-    const deltaY = clientY - session.startY;
-    session.moved = session.moved || Math.hypot(deltaX, deltaY) >= 4;
-
-    let rect: GridRect = session.origin;
-    if (session.moved && session.kind === "move") {
-      rect = clampRect({
-        ...session.origin,
-        x: session.origin.x + deltaX / gridUnit,
-        y: session.origin.y + deltaY / session.rowHeight,
-      }, session.id, columns);
-    } else if (session.moved) {
-      const minimum = minimumSize(session.id);
-      if (widgetTypeFromId(session.id) === "ram") {
-        const horizontalDelta = deltaX / gridUnit;
-        const verticalDelta = deltaY / session.rowHeight;
-        const resizeDelta = Math.abs(horizontalDelta) >= Math.abs(verticalDelta) ? horizontalDelta : verticalDelta;
-        const originSize = Math.min(session.origin.w, session.origin.h);
-        const size = Math.max(minimum.w, Math.min(columns - session.origin.x, originSize + resizeDelta));
-        rect = { ...session.origin, w: size, h: size };
-      } else {
-        rect = {
-          ...session.origin,
-          w: Math.max(minimum.w, Math.min(columns - session.origin.x, session.origin.w + deltaX / gridUnit)),
-          h: Math.max(minimum.h, session.origin.h + deltaY / session.rowHeight),
-        };
-      }
-    }
-
-    liveRectRef.current = rect;
-    setInteraction({ id: session.id, kind: session.kind, rect, moved: session.moved });
-  }, [columns, gridUnit]);
-
-  const scheduleGesturePoint = useCallback((clientX: number, clientY: number) => {
-    pendingPointRef.current = { x: clientX, y: clientY };
-    if (frameRef.current !== null) return;
-    frameRef.current = window.requestAnimationFrame(() => {
-      frameRef.current = null;
-      const point = pendingPointRef.current;
-      if (point) applyGesturePoint(point.x, point.y);
-    });
-  }, [applyGesturePoint]);
-
-  const startGestureSession = useCallback((
-    id: WidgetId,
-    kind: GestureKind,
-    pointerId: number,
-    clientX: number,
-    clientY: number,
-    item: WidgetLayoutItem,
-  ) => {
-    if (pinnedIds.length) capturePinnedLayoutMetrics();
-    undoRef.current = null;
-    setUndoMode(null);
-    gestureRef.current = {
-      id,
-      kind,
-      pointerId,
-      startX: clientX,
-      startY: clientY,
-      latestX: clientX,
-      latestY: clientY,
-      origin: { ...item },
-      rowHeight: gridUnit,
-      moved: false,
-    };
-    liveRectRef.current = { ...item };
-    setInteraction({ id, kind, rect: item, moved: false });
-  }, [capturePinnedLayoutMetrics, gridUnit, pinnedIds.length]);
-
-  const cancelLongPress = useCallback((pointerId?: number, releaseCapture = true) => {
-    const session = longPressRef.current;
-    if (!session || (pointerId !== undefined && session.pointerId !== pointerId)) return;
-    window.clearTimeout(session.timer);
-    if (releaseCapture && session.target.hasPointerCapture(session.pointerId)) {
-      session.target.releasePointerCapture(session.pointerId);
-    }
-    longPressRef.current = null;
-    setPressingId((current) => current === session.id ? null : current);
-  }, []);
-
-  const activatePendingMove = useCallback((session: LongPressSession, trigger: "hold" | "drag") => {
-    if (longPressRef.current !== session || session.activated) return;
-    window.clearTimeout(session.timer);
-    session.activated = true;
-    setPressingId(null);
-    setEditing(true);
-    if (pinnedIdSet.has(session.id)) {
-      setNotice(localized(language, "This widget is pinned. Unpin it to move or resize it.", "고정된 위젯입니다. 이동하거나 크기를 바꾸려면 pin을 해제하세요."));
-      return;
-    }
-    setNotice(trigger === "drag"
-      ? localized(language, "Edit mode: move the widget where you want it.", "편집 모드입니다. 위젯을 원하는 위치로 옮기세요.")
-      : localized(language, "Edit mode: keep holding to move the widget.", "편집 모드입니다. 누른 채 움직이면 위젯을 바로 이동할 수 있습니다."));
-    const startX = trigger === "drag" ? session.startX : session.latestX;
-    const startY = trigger === "drag" ? session.startY : session.latestY;
-    startGestureSession(session.id, "move", session.pointerId, startX, startY, session.origin);
-    if (trigger === "drag") scheduleGesturePoint(session.latestX, session.latestY);
-  }, [language, pinnedIdSet, scheduleGesturePoint, startGestureSession]);
-
-  const beginLongPress = useCallback((event: ReactPointerEvent<HTMLElement>, id: WidgetId) => {
-    if (editing || isWidgetGestureControl(event.target) || (event.pointerType === "mouse" && event.button !== 0)) return;
-    const item = layout.find((candidate) => candidate.id === id);
-    if (!item) return;
-    event.preventDefault();
-    event.stopPropagation();
-    cancelLongPress();
-
-    const target = event.currentTarget;
-    const session: LongPressSession = {
-      id,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      latestX: event.clientX,
-      latestY: event.clientY,
-      origin: { ...item },
-      target,
-      timer: 0,
-      activated: false,
-    };
-    session.timer = window.setTimeout(() => {
-      activatePendingMove(session, "hold");
-    }, LONG_PRESS_DURATION_MS);
-    longPressRef.current = session;
-    setPressingId(id);
-    target.setPointerCapture(event.pointerId);
-  }, [activatePendingMove, cancelLongPress, editing, layout]);
-
-  const beginGesture = useCallback((
-    event: ReactPointerEvent<HTMLElement>,
-    id: WidgetId,
-    kind: GestureKind,
-  ) => {
-    if (!editing || pinnedIdSet.has(id) || (kind === "move" && isWidgetGestureControl(event.target)) || (event.pointerType === "mouse" && event.button !== 0)) return;
-    const item = layout.find((candidate) => candidate.id === id);
-    if (!item) return;
-    event.preventDefault();
-    event.stopPropagation();
-    startGestureSession(id, kind, event.pointerId, event.clientX, event.clientY, item);
-    event.currentTarget.setPointerCapture(event.pointerId);
-  }, [editing, layout, pinnedIdSet, startGestureSession]);
-
-  const moveGesture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    if (gestureRef.current?.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    scheduleGesturePoint(event.clientX, event.clientY);
-  }, [scheduleGesturePoint]);
-
-  const moveWidgetPointer = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    const longPress = longPressRef.current;
-    if (longPress?.pointerId === event.pointerId && !longPress.activated) {
-      longPress.latestX = event.clientX;
-      longPress.latestY = event.clientY;
-      const distance = Math.hypot(event.clientX - longPress.startX, event.clientY - longPress.startY);
-      if (distance >= WIDGET_DRAG_START_DISTANCE_PX) activatePendingMove(longPress, "drag");
-      return;
-    }
-    moveGesture(event);
-  }, [activatePendingMove, moveGesture]);
-
-  const finishGesture = useCallback((event: ReactPointerEvent<HTMLElement>, cancelled = false) => {
-    const session = gestureRef.current;
-    if (!session || session.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    if (frameRef.current !== null) {
-      window.cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
-    applyGesturePoint(event.clientX, event.clientY);
-    const finalRect = liveRectRef.current;
-    if (!cancelled && session.moved && finalRect) {
-      setLayouts((current) => ({
-        ...current,
-        [mode]: resolveLayout(current[mode], { id: session.id, ...snapRect(finalRect, session.id, columns) }, columns, pinnedIds),
-      }));
-      setNotice(localized(language, `Saved ${nameForId(session.id)} ${session.kind === "move" ? "position" : "size"}.`, `${nameForId(session.id)} 위젯 ${session.kind === "move" ? "위치를" : "크기를"} 저장했습니다.`));
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    gestureRef.current = null;
-    liveRectRef.current = null;
-    pendingPointRef.current = null;
-    setInteraction(null);
-  }, [applyGesturePoint, columns, language, mode, nameForId, pinnedIds]);
-
-  const finishWidgetPointer = useCallback((event: ReactPointerEvent<HTMLElement>, cancelled = false) => {
-    const longPress = longPressRef.current;
-    if (longPress?.pointerId === event.pointerId) {
-      if (!longPress.activated) {
-        event.preventDefault();
-        cancelLongPress(event.pointerId);
-        return;
-      }
-      window.clearTimeout(longPress.timer);
-      longPressRef.current = null;
-      setPressingId(null);
-    }
-    finishGesture(event, cancelled);
-  }, [cancelLongPress, finishGesture]);
-
-  const changeWithKeyboard = useCallback((event: ReactKeyboardEvent<HTMLElement>, id: WidgetId) => {
-    if (!editing || pinnedIdSet.has(id) || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-    event.preventDefault();
-    const item = layout.find((candidate) => candidate.id === id);
-    if (!item) return;
-    const direction = {
-      ArrowLeft: { x: -1, y: 0 },
-      ArrowRight: { x: 1, y: 0 },
-      ArrowUp: { x: 0, y: -1 },
-      ArrowDown: { x: 0, y: 1 },
-    }[event.key]!;
-    let rect: GridRect;
-    if (event.shiftKey) {
-      const minimum = minimumSize(id);
-      if (widgetTypeFromId(id) === "ram") {
-        const resizeDelta = direction.x || direction.y;
-        const size = Math.max(minimum.w, Math.min(columns - item.x, Math.min(item.w, item.h) + resizeDelta));
-        rect = { ...item, w: size, h: size };
-      } else {
-        rect = {
-          ...item,
-          w: Math.max(minimum.w, Math.min(columns - item.x, item.w + direction.x)),
-          h: Math.max(minimum.h, item.h + direction.y),
-        };
-      }
-    } else {
-      rect = clampRect({ ...item, x: item.x + direction.x, y: item.y + direction.y }, id, columns);
-    }
-    if (pinnedIds.length) capturePinnedLayoutMetrics();
-    setLayouts((current) => ({
-      ...current,
-      [mode]: resolveLayout(current[mode], { id, ...snapRect(rect, id, columns) }, columns, pinnedIds),
-    }));
-    undoRef.current = null;
-    setUndoMode(null);
-    setNotice(localized(language, `${event.shiftKey ? "Resized" : "Moved"} ${nameForId(id)}.`, `${nameForId(id)} 위젯을 ${event.shiftKey ? "크기 조절" : "이동"}했습니다.`));
-  }, [capturePinnedLayoutMetrics, columns, editing, language, layout, mode, nameForId, pinnedIdSet, pinnedIds]);
+  }, [clearPhotoDraft, language, nameForId]);
 
   const openWidgetCompanionApp = useCallback((type: WidgetType) => {
     const companion = companionAppForWidget(type);
@@ -3447,41 +3165,25 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
     });
   }, []);
 
-  const resetCurrentLayout = useCallback(() => {
-    if (pinnedIds.length) capturePinnedLayoutMetrics();
-    undoRef.current = { mode, layout: layout.map((item) => ({ ...item })) };
+  const resetCurrentLayout = () => {
+    cancel();
     const defaults = sanitizeLayout(undefined, mode, instances.map((widget) => widget.id));
     const fixed = layout.filter((item) => pinnedIdSet.has(item.id));
-    const nextLayout = defaults
+    const next = defaults
       .filter((item) => !pinnedIdSet.has(item.id))
       .reduce((current, item) => resolveLayout(current, item, columns, pinnedIds), fixed);
-    const byId = new Map(nextLayout.map((item) => [item.id, item]));
-    setLayouts((current) => ({ ...current, [mode]: layout.map((item) => ({ ...(byId.get(item.id) ?? item) })) }));
-    setUndoMode(mode);
-    setNotice(localized(language, "Reset the widget layout for this screen size.", "이 화면 크기의 위젯 배치를 기본값으로 초기화했습니다."));
-  }, [capturePinnedLayoutMetrics, columns, instances, language, layout, mode, pinnedIdSet, pinnedIds]);
+    const byId = new Map(next.map((item) => [item.id, item]));
+    commitLayout(layout.map((item) => byId.get(item.id) ?? item), l("Layout reset.", "기본 배치를 복원했습니다."));
+  };
 
-  const arrangeCurrentLayout = useCallback((kind: "auto" | "random") => {
-    if (pinnedIds.length) capturePinnedLayoutMetrics();
-    undoRef.current = { mode, layout: layout.map((item) => ({ ...item })) };
-    const nextLayout = kind === "auto"
-      ? autoArrangeLayout(layout, columns, pinnedIds)
-      : randomizeLayout(layout, columns, Math.random, pinnedIds);
-    setLayouts((current) => ({ ...current, [mode]: nextLayout }));
-    setUndoMode(mode);
-    setNotice(kind === "auto"
-      ? localized(language, "Auto-arranged widgets while keeping their sizes.", "위젯 크기를 유지해 위에서부터 자동 배치했습니다.")
-      : localized(language, "Randomized widgets without overlap.", "위젯을 겹치지 않게 랜덤 배치했습니다."));
-  }, [capturePinnedLayoutMetrics, columns, language, layout, mode, pinnedIds]);
-
-  const undoLayoutChange = useCallback(() => {
-    const previous = undoRef.current;
-    if (!previous || previous.mode !== mode) return;
-    setLayouts((current) => ({ ...current, [mode]: previous.layout }));
-    undoRef.current = null;
-    setUndoMode(null);
-    setNotice(localized(language, "Restored the previous widget layout.", "이전 위젯 배치로 되돌렸습니다."));
-  }, [language, mode]);
+  const arrangeCurrentLayout = (kind: "auto" | "random") => {
+    cancel();
+    if (kind === "auto") {
+      commitLayout(autoArrangeLayout(layout, columns, pinnedIds), l("Widgets arranged.", "위젯을 정렬했습니다."));
+    } else {
+      commitLayout(randomizeLayout(layout, columns, Math.random, pinnedIds), l("Widgets shuffled.", "위젯을 섞었습니다."));
+    }
+  };
 
   const canvasStyle: CanvasStyle = {
     height: canvasHeight,
@@ -3493,15 +3195,13 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
   const contextWidget = contextMenu
     ? instances.find((widget) => widget.id === contextMenu.widgetId) ?? null
     : null;
-  const undoAvailable = undoMode === mode;
 
   return (
     <>
-      <div className={`layout-controls ${controlsVisible ? "is-visible" : ""} ${editing ? "is-editing" : ""}`}>
+      <div inert={onboardingOpen} className={`layout-controls ${controlsVisible ? "is-visible" : ""} ${editing ? "is-editing" : ""}`}>
         {editing && (
           <div className="edit-toolbar" role="toolbar" aria-label={l("Widget layout tools", "위젯 배치 편집 도구")}>
-            <span className="edit-instruction">{l("Drag to move · Resize from the corner", "드래그 이동 · 모서리 크기 조절")}</span>
-            {undoAvailable && <button type="button" aria-label={l("Undo previous layout", "이전 배치로 되돌리기")} title={l("Undo", "되돌리기")} onClick={undoLayoutChange}><UndoGlyph /><span>{l("Undo", "되돌리기")}</span></button>}
+            <button type="button" disabled={!undoAvailable} aria-label={l("Undo previous layout", "이전 배치로 되돌리기")} title={l("Undo", "되돌리기")} onClick={() => { cancel(); undoLayoutChange(); }}><UndoGlyph /><span>{l("Undo", "되돌리기")}</span></button>
             <button type="button" aria-label={l("Auto arrange widgets", "위젯 자동 배치")} title={l("Auto arrange", "자동 배치")} onClick={() => arrangeCurrentLayout("auto")}><AutoArrangeGlyph /><span>{l("Auto", "자동 배치")}</span></button>
             <button type="button" aria-label={l("Randomize widgets", "위젯 랜덤 배치")} title={l("Randomize", "랜덤 배치")} onClick={() => arrangeCurrentLayout("random")}><RandomizeGlyph /><span>{l("Random", "랜덤 배치")}</span></button>
             <button type="button" aria-label={l("Adjust canvas spacing", "캔버스 여백 조절")} title={l("Canvas spacing", "캔버스 여백")} onClick={() => setSpacingEditorOpen(true)}><SpacingGlyph /><span>{l("Spacing", "여백")}</span></button>
@@ -3511,23 +3211,27 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
         <button
           type="button"
           className="add-widget-button"
+          aria-label={l("Add widget", "위젯 추가")} title={l("Add widget", "위젯 추가")}
           onClick={() => setGalleryOpen(true)}
         >
           <AddGlyph />
-          <span>{l("Add Widget", "위젯 추가")}</span>
+          <span>{l("Add widget", "위젯 추가")}</span>
         </button>
         <button
           type="button"
           className="edit-toggle"
+          aria-label={editing ? l("Done", "완료") : l("Edit widgets", "위젯 편집")} title={editing ? l("Done", "완료") : l("Edit widgets", "위젯 편집")}
           aria-pressed={editing}
           onClick={() => {
+            cancel();
             setEditing((value) => !value);
             setNotice(editing ? l("Editing finished.", "편집을 완료했습니다.") : l("Edit mode: drag a widget or resize it from the lower-right corner.", "편집 모드입니다. 위젯을 드래그하거나 오른쪽 아래 모서리를 조절하세요."));
           }}
         >
           <EditGlyph done={editing} />
-          <span>{editing ? l("Done", "완료") : l("Edit Widgets", "위젯 편집")}</span>
+          <span>{editing ? l("Done", "완료") : l("Edit widgets", "위젯 편집")}</span>
         </button>
+        {!editing && <>
         <button
           type="button"
           className="background-toggle"
@@ -3537,8 +3241,8 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
           <PaletteGlyph />
           <span>{l("Background", "배경 설정")}</span>
         </button>
-        <button type="button" className="language-toggle" aria-label={l("Open language settings", "언어 설정 열기")} onClick={() => setPreferencesOpen(true)}>
-          <LanguageGlyph />
+        <button type="button" className="language-toggle" aria-label={l("Settings", "설정")} title={l("Settings", "설정")} onClick={() => setPreferencesOpen(true)}>
+          <GearSix weight="regular" aria-hidden="true" />
           <span>{l("Settings", "설정")}</span>
         </button>
         <button
@@ -3549,12 +3253,14 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
           onClick={() => void toggleFullScreen()}
         >
           <FullScreenGlyph active={isFullScreen} />
-          <span>{isFullScreen ? l("Exit Full Screen", "전체화면 해제") : l("Full Screen", "전체화면")}</span>
+          <span>{isFullScreen ? l("Exit full screen", "전체 화면 해제") : l("Full screen", "전체 화면")}</span>
         </button>
+        </>}
       </div>
 
       <div
         ref={canvasRef}
+        inert={onboardingOpen || preferencesOpen || galleryOpen || Boolean(settingsId || deleteId || clockThemeEditorId || timerStyleEditorId || backgroundEditorOpen || spacingEditorOpen)}
         className={`widget-canvas ${editing ? "is-editing" : ""}`}
         style={canvasStyle}
         onDoubleClick={(event) => {
@@ -3571,41 +3277,50 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
           openWidgetCompanionApp(widget.type);
         }}
       >
-        {interaction?.moved && (
-          <div className="drop-placeholder" style={pixelStyle(previewById.get(interaction.id) ?? interaction.rect)} aria-hidden="true" />
+        {drop && (
+          <div className={`drop-placeholder ${drop.blocked ? "is-blocked" : ""}`} style={pixelStyle(drop.target)} aria-hidden="true" />
         )}
         {instances.map((widget) => {
           const preview = previewById.get(widget.id) ?? layout.find((item) => item.id === widget.id)!;
           if (!preview) return null;
           const companion = companionAppForWidget(widget.type);
-          const active = interaction?.id === widget.id;
-          const visualRect = active ? interaction.rect : preview;
+          const expanded = expandedId === widget.id;
+          const active = drop?.target.id === widget.id;
+          const visualRect = active ? layout.find((item) => item.id === widget.id) ?? preview : preview;
           return (
             <div
-              className={`widget-shell theme-${widget.theme} density-${widget.density} ${editing ? "is-editing" : ""} ${widget.pinned ? "is-pinned" : ""} ${pressingId === widget.id ? "is-long-pressing" : ""} ${active ? "is-active" : ""}`}
+              className={`widget-shell theme-${widget.theme} density-${widget.density} ${expanded ? "is-expanded" : ""} ${editing ? "is-editing" : ""} ${widget.pinned ? "is-pinned" : ""} ${pressingId === widget.id ? "is-long-pressing" : ""} ${active ? "is-active" : ""}`}
               data-widget-id={widget.id}
               data-widget-type={widget.type}
               data-app-launch-target={companion.target}
               key={widget.id}
-              style={pixelStyle(visualRect, active)}
+              style={expanded ? {
+                width: Math.min(canvasWidth, visualRect.w >= 1.6 * visualRect.h ? 490 : 310),
+                height: Math.min(canvasHeight, 280),
+                transform: "translate(-50%, -50%)",
+              } : pixelStyle(visualRect)}
               tabIndex={editing ? 0 : -1}
-              role={editing ? "group" : undefined}
+              role={editing ? "group" : "region"}
               title={editing ? undefined : l(`Double-click to open ${companion.label}`, `더블클릭: ${companion.labelKo} 열기`)}
               aria-label={editing
                 ? widget.pinned
                   ? l(`${widget.name} widget, pinned in place.`, `${widget.name} 위젯, 위치 고정됨.`)
                   : l(`${widget.name} widget. Use arrow keys to move and Shift plus arrow keys to resize.`, `${widget.name} 위젯. 화살표 키로 이동, Shift와 화살표 키로 크기 조절.`)
                 : l(`${widget.name} widget. Double-click to open ${companion.label}. Press Tab to reach the Open button. Right-click to open settings.`, `${widget.name} 위젯. 더블클릭: ${companion.labelKo} 열기. Tab 키: 앱 열기 버튼으로 이동. 우클릭: 설정 열기.`)}
-              onPointerDown={(event) => editing ? beginGesture(event, widget.id, "move") : beginLongPress(event, widget.id)}
-              onPointerMove={moveWidgetPointer}
-              onPointerUp={(event) => finishWidgetPointer(event)}
-              onPointerCancel={(event) => finishWidgetPointer(event, true)}
+              onPointerDown={(event) => { if (!expanded) begin(event, widget.id, "move"); }}
+              onPointerMove={move}
+              onPointerUp={finish}
+              onPointerCancel={(event) => cancel(event.pointerId)}
+              onLostPointerCapture={(event) => {
+                if (event.target === event.currentTarget) cancel(event.pointerId);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
                   event.preventDefault();
+                  setExpandedId(null);
                   const rect = event.currentTarget.getBoundingClientRect();
-                  const menuWidth = 272;
-                  const menuHeight = supportsIndependentWidgetStyle(widget.type) ? 272 : 214;
+                  const menuWidth = 228;
+                  const menuHeight = supportsIndependentWidgetStyle(widget.type) ? 176 : 141;
                   setContextMenu({
                     widgetId: widget.id,
                     x: Math.max(12, Math.min(rect.left + 24, window.innerWidth - menuWidth - 12)),
@@ -3618,9 +3333,10 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
               onContextMenu={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                cancelLongPress(undefined, false);
-                const menuWidth = 272;
-                const menuHeight = supportsIndependentWidgetStyle(widget.type) ? 272 : 214;
+                cancel();
+                setExpandedId(null);
+                const menuWidth = 228;
+                const menuHeight = supportsIndependentWidgetStyle(widget.type) ? 176 : 141;
                 setContextMenu({
                   widgetId: widget.id,
                   x: Math.max(12, Math.min(event.clientX, window.innerWidth - menuWidth - 12)),
@@ -3628,7 +3344,18 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                 });
               }}
             >
-              {renderWidget(widget)}
+              {widgetContents.get(widget.id)}
+              {!editing && (
+                <button
+                  type="button"
+                  className="widget-expand"
+                  aria-expanded={expanded}
+                  aria-label={expanded ? l("Restore widget size", "원래 크기로 보기") : l(`Expand ${widget.name}`, `${widget.name} 확대`)}
+                  onClick={() => setExpandedId(expanded ? null : widget.id)}
+                >
+                  {expanded ? <CloseGlyph /> : <ArrowsOutSimple aria-hidden="true" />}
+                </button>
+              )}
               {!editing && (
                 <button
                   type="button"
@@ -3642,7 +3369,6 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                   }}
                 >{l(`Open ${companion.label}`, `${companion.labelKo} 열기`)}</button>
               )}
-              {editing && !widget.pinned && <span className="drag-affordance" aria-hidden="true" />}
               {editing && (
                 <button
                   type="button"
@@ -3672,7 +3398,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                   onKeyDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
-                    removeWidget(widget.id);
+                    setDeleteId(widget.id);
                   }}
                 >
                   <span><CloseGlyph /></span>
@@ -3683,10 +3409,8 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                   type="button"
                   className="resize-handle"
                   aria-label={l(`Resize ${widget.name} widget`, `${widget.name} 위젯 크기 조절`)}
-                  onPointerDown={(event) => beginGesture(event, widget.id, "resize")}
-                  onPointerMove={moveGesture}
-                  onPointerUp={(event) => finishGesture(event)}
-                  onPointerCancel={(event) => finishGesture(event, true)}
+                  tabIndex={-1}
+                  onPointerDown={(event) => begin(event, widget.id, "resize")}
                 />
               )}
             </div>
@@ -3712,20 +3436,13 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
         <WidgetModal title={l("Settings", "설정")} onClose={() => setPreferencesOpen(false)} className="preferences-modal">
           <div className="preferences-sections">
             <section className="preferences-section">
-              <h3>{l("Dashboard language", "대시보드 언어")}</h3>
-              <p>{l("Widget controls and settings update immediately.", "위젯 조작 화면과 설정 언어가 즉시 변경됩니다.")}</p>
-              <div className="preferences-language-grid" role="radiogroup" aria-label={l("Dashboard language", "대시보드 언어")}>
-                {(["en", "ko"] as DashboardLanguage[]).map((value) => (
-                  <button type="button" role="radio" aria-checked={language === value} className={language === value ? "selected" : ""} key={value} onClick={() => changeLanguage(value)}>
-                    <b>{value === "en" ? "EN" : "한"}</b><span><strong>{value === "en" ? "English" : "한국어"}</strong><small>{value === "en" ? l("Default", "기본값") : l("Korean", "한국어")}</small></span>
-                  </button>
-                ))}
-              </div>
+              <h3>{l("Language", "언어")}</h3>
+              <LanguagePicker value={language} onChange={changeLanguage} />
             </section>
             <section className="preferences-section onboarding-reset-section">
-              <h3>{l("Set up from the beginning", "처음부터 다시 설정")}</h3>
-              <p>{l("Choose a new background and starter widget set. Changes apply only after the final step.", "새 배경과 시작 위젯 조합을 다시 선택합니다. 마지막 단계를 완료할 때 적용됩니다.")}</p>
-              <button type="button" onClick={() => { setPreferencesOpen(false); setOnboardingOpen(true); }}>{l("Run onboarding again", "온보딩 다시 시작")}</button>
+              <h3>{l("Dashboard setup", "대시보드 구성")}</h3>
+              <p>{l("Choose a new background and widget layout. The current setup stays in place until you apply the changes.", "새 배경과 위젯을 선택할 수 있습니다. 적용 전까지 기존 구성이 유지됩니다.")}</p>
+              <button type="button" onClick={() => { setPreferencesOpen(false); setReconfiguring(true); setOnboardingOpen(true); }}>{l("Set up again", "다시 설정")}</button>
             </section>
           </div>
         </WidgetModal>
@@ -3736,38 +3453,49 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
           className="widget-context-menu"
           role="menu"
           tabIndex={-1}
+          onKeyDown={(event) => {
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+            const index = items.indexOf(event.target as HTMLButtonElement);
+            if (event.key === "Tab" || event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setContextMenu(null);
+              canvasRef.current?.querySelector<HTMLElement>(`[data-widget-id="${CSS.escape(contextWidget.id)}"]`)?.focus();
+              return;
+            }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+              : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            items[next]?.focus();
+          }}
           aria-label={l(`${contextWidget.name} widget menu`, `${contextWidget.name} 위젯 메뉴`)}
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onContextMenu={(event) => event.preventDefault()}
         >
           <button type="button" role="menuitem" onClick={() => { openSettings(contextWidget, "edit"); setContextMenu(null); }}>
-            <span><strong>{l("Edit Widget", "위젯 편집")}</strong><small>{l("Name, content, and behavior", "이름, 콘텐츠 및 동작")}</small></span>
+            <span><strong>{l("Edit widget", "위젯 편집")}</strong></span>
           </button>
           {supportsIndependentWidgetStyle(contextWidget.type) && (
             <button type="button" role="menuitem" onClick={() => { openWidgetStyleEditor(contextWidget); setContextMenu(null); }}>
-              <span><strong>{l("Change Widget Style", "위젯 스타일 변경")}</strong><small>{l("Widget-specific layout and elements", "위젯 고유 레이아웃 및 요소")}</small></span>
+              <span><strong>{l("Style", "스타일")}</strong></span>
             </button>
           )}
           <button type="button" role="menuitem" onClick={() => { openSettings(contextWidget, "theme"); setContextMenu(null); }}>
-            <span><strong>{l("Change Widget Theme", "위젯 테마 변경")}</strong><small>{l("Color, surface, and information density", "색상, 표면 및 정보 밀도")}</small></span>
+            <span><strong>{l("Appearance", "모양")}</strong></span>
           </button>
           <span className="context-menu-separator" aria-hidden="true" />
-          <button type="button" role="menuitem" className="danger" onClick={() => { setDeleteId(contextWidget.id); setContextMenu(null); }}><span><strong>{l("Remove Widget", "위젯 제거")}</strong></span></button>
+          <button type="button" role="menuitem" className="danger" onClick={() => { setDeleteId(contextWidget.id); setContextMenu(null); }}><span><strong>{l("Remove widget", "위젯 제거")}</strong></span></button>
         </div>
+      )}
+      {storageWarning && !onboardingOpen && (
+        <div className="storage-warning" role="alert">{l("Layout changes are temporary. Saved data could not be read or updated.", "저장한 데이터를 읽거나 갱신할 수 없어 배치 변경은 이번 실행에만 적용됩니다.")}</div>
       )}
       <div className="layout-announcer" role="status" aria-live="polite">{notice}</div>
 
       {galleryOpen && (
-        <WidgetModal title={l("Add Widget", "위젯 추가")} subtitle={l("Add as many copies of a widget as you need.", "같은 위젯도 원하는 만큼 여러 번 추가할 수 있습니다.")} onClose={() => setGalleryOpen(false)} className="widget-gallery-modal">
-          <div className="widget-gallery-grid">
-            {WIDGET_CATALOG.map((item) => (
-              <button type="button" key={item.type} onClick={() => addWidget(item.type)}>
-                <i aria-hidden="true">{item.glyph}</i>
-                <span><strong>{l(item.title, item.titleKo)}</strong><small>{l(item.description, item.descriptionKo)}</small></span>
-                <b aria-hidden="true"><AddGlyph /></b>
-              </button>
-            ))}
-          </div>
+        <WidgetModal title={l("Add widget", "위젯 추가")} onClose={() => setGalleryOpen(false)} className="widget-gallery-modal">
+          <WidgetPicker language={language} onChoose={(type) => addWidget(type)} />
         </WidgetModal>
       )}
 
@@ -3776,8 +3504,6 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
         if (!widget || !isClockWidgetType(widget.type)) return null;
         const previewRect = layout.find((item) => item.id === widget.id) ?? { id: widget.id, x: 0, y: 0, w: 1, h: 1 };
         const previewRatio = Math.max(0.5, Math.min(3, previewRect.w / previewRect.h));
-        const previewHeight = previewRatio >= 1 ? Math.min(188, Math.round(356 / previewRatio)) : 188;
-        const previewWidth = previewRatio >= 1 ? Math.round(previewHeight * previewRatio) : Math.round(188 * previewRatio);
         const previewWidget: WidgetInstance = { ...widget, clockTheme: clockThemeDraft };
         const closeClockThemes = () => {
           setClockThemeEditorId(null);
@@ -3801,7 +3527,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             preview={(
               <div
                 className={`widget-shell drawer-preview-shell theme-${widget.theme} density-${widget.density}`}
-                style={{ width: previewWidth, height: previewHeight }}
+                style={{ width: `min(100%, 356px, ${previewRatio * 26}dvh, ${previewRatio * 228}px)`, aspectRatio: previewRatio }}
               >
                 {renderWidget(previewWidget)}
               </div>
@@ -3815,8 +3541,6 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
         if (!widget || widget.type !== "timer") return null;
         const previewRect = layout.find((item) => item.id === widget.id) ?? { id: widget.id, x: 0, y: 0, w: 1, h: 1 };
         const previewRatio = Math.max(0.65, Math.min(2, previewRect.w / previewRect.h));
-        const previewHeight = previewRatio >= 1 ? Math.min(188, Math.round(356 / previewRatio)) : 188;
-        const previewWidth = previewRatio >= 1 ? Math.round(previewHeight * previewRatio) : Math.round(188 * previewRatio);
         const previewWidget: WidgetInstance = { ...widget, timerStyle: timerStyleDraft };
         const closeTimerStyles = () => {
           setTimerStyleEditorId(null);
@@ -3839,7 +3563,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             preview={(
               <div
                 className={`widget-shell drawer-preview-shell theme-${widget.theme} density-${widget.density}`}
-                style={{ width: previewWidth, height: previewHeight }}
+                style={{ width: `min(100%, 356px, ${previewRatio * 26}dvh, ${previewRatio * 228}px)`, aspectRatio: previewRatio }}
               >
                 {renderWidget(previewWidget, { timerPreview: true })}
               </div>
@@ -3853,22 +3577,25 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
         if (!widget) return null;
         const previewRect = layout.find((item) => item.id === widget.id) ?? { id: widget.id, x: 0, y: 0, w: 1, h: 1 };
         const previewRatio = Math.max(0.5, Math.min(3, previewRect.w / previewRect.h));
-        const previewWidth = previewRatio >= 1 ? 356 : Math.round(248 * previewRatio);
-        const previewHeight = previewRatio >= 1 ? Math.round(356 / previewRatio) : 248;
         const previewWidget: WidgetInstance = { ...widget, ...settingsDraft };
         const closeSettings = () => {
           setSettingsId(null);
           setSettingsDraft(null);
           setSettingsMode("edit");
-          setPhotoDraftData(undefined);
-          setPhotoDraftError(null);
+          clearPhotoDraft();
         };
         const saveSettings = async () => {
+          if (photoDraftBusy || photoSaving) return;
           const nextName = settingsDraft.name.trim().slice(0, 40) || widgetLabel(widget.type, language);
           let nextPhotoOptions = widget.type === "photo"
             ? sanitizePhotoWidgetOptions(settingsDraft.photoOptions, widget.id)
             : undefined;
           if (widget.type === "photo" && photoDraftData !== undefined) {
+            if (!canPersist.current) {
+              setPhotoDraftError(l("Photo changes are unavailable while saved settings are unreadable.", "저장된 설정을 읽을 수 없어 사진을 변경할 수 없습니다."));
+              return;
+            }
+            setPhotoSaving(true);
             try {
               if (photoDraftData) await savePhotoAsset(widget.id, photoDraftData);
               else await deletePhotoAsset(widget.id);
@@ -3877,6 +3604,8 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             } catch {
               setPhotoDraftError(l("Could not save the photo. Try another image.", "사진을 저장하지 못했습니다. 다른 사진으로 다시 시도해 주세요."));
               return;
+            } finally {
+              setPhotoSaving(false);
             }
           }
           setInstances((current) => current.map((candidate) => candidate.id === widget.id ? {
@@ -3901,9 +3630,9 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
               : l(`Saved settings for ${nextName}.`, `${nextName} 위젯 설정을 저장했습니다.`));
         };
         const editorDialogLabel = settingsMode === "style"
-          ? l("Change widget style", "위젯 스타일 변경")
+          ? l("Change widget style", "스타일")
           : settingsMode === "theme"
-            ? l("Change widget theme", "위젯 테마 변경")
+            ? l("Change widget theme", "모양")
             : l("Edit widget", "위젯 편집");
         return (
           <WidgetSettingsDrawer
@@ -3911,10 +3640,12 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             dialogLabel={`${editorDialogLabel}: ${widget.name}`}
             onClose={closeSettings}
             onSave={saveSettings}
+            saving={photoSaving}
+            saveDisabled={photoDraftBusy}
             preview={(
               <div
                 className={`widget-shell drawer-preview-shell theme-${settingsDraft.theme} density-${settingsDraft.density}`}
-                style={{ width: previewWidth, height: previewHeight }}
+                style={{ width: `min(100%, 356px, ${previewRatio * 26}dvh, ${previewRatio * 228}px)`, aspectRatio: previewRatio }}
               >
                 {renderWidget(previewWidget, { photoData: photoDraftData, timerPreview: widget.type === "timer" })}
               </div>
@@ -3923,15 +3654,15 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             {settingsMode === "edit" && (
               <section className="drawer-settings-section" aria-label={l("Widget name settings", "위젯 이름 설정")}>
                 <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Widget name", "위젯 이름")}</strong><small>{l("Shown in edit mode and widget menus.", "편집 모드와 메뉴에서 표시됩니다.")}</small></span>
+                  <span><strong>{l("Widget name", "위젯 이름")}</strong></span>
                   <input aria-label={l("Widget name", "위젯 이름")} value={settingsDraft.name} maxLength={40} onChange={(event) => setSettingsDraft({ ...settingsDraft, name: event.target.value })} />
                 </div>
               </section>
             )}
             {settingsMode === "theme" && <>
-              <section className="drawer-settings-section" aria-label={l("Theme treatment settings", "테마 표현 설정")}>
+              <section className="drawer-settings-section" aria-label={l("Theme settings", "테마 설정")}>
                 <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Theme treatment", "테마 표현")}</strong><small>{l("Choose the widget's color and transparency treatment.", "위젯의 색상과 투명도 표현을 선택합니다.")}</small></span>
+                  <span><strong>{l("Theme", "테마")}</strong></span>
                   <div className="segmented-control">
                     {(["graphite", "glass", "accent"] as WidgetTheme[]).map((theme) => (
                       <button type="button" className={settingsDraft.theme === theme ? "selected" : ""} aria-pressed={settingsDraft.theme === theme} key={theme} onClick={() => setSettingsDraft({ ...settingsDraft, theme })}>
@@ -3944,7 +3675,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
               {supportsWidgetDensity(widget.type) && (
                 <section className="drawer-settings-section" aria-label={l("Information density settings", "정보 밀도 설정")}>
                   <div className="drawer-setting-row stacked">
-                    <span><strong>{l("Information density", "정보 밀도")}</strong><small>{l("Control how much supporting detail appears at smaller sizes.", "작은 크기에서 표시할 보조 정보량을 조절합니다.")}</small></span>
+                    <span><strong>{l("Information density", "정보 밀도")}</strong></span>
                     <div className="segmented-control">
                       {(["comfortable", "compact"] as WidgetDensity[]).map((density) => (
                         <button type="button" className={settingsDraft.density === density ? "selected" : ""} aria-pressed={settingsDraft.density === density} key={density} onClick={() => setSettingsDraft({ ...settingsDraft, density })}>
@@ -3959,7 +3690,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             {settingsMode === "edit" && widget.type === "stock" && (
               <section className="drawer-settings-section" aria-label={l("Market settings", "종목 설정")}>
                 <label className="drawer-setting-row" htmlFor="widget-setting-device-icon">
-                  <span><strong>{l("Market or stock", "표시할 주식")}</strong><small>{l("Choose the index or stock shown in this widget.", "이 위젯에서 확인할 지수나 종목을 선택합니다.")}</small></span>
+                  <span><strong>{l("Market or stock", "표시할 주식")}</strong></span>
                   <select
                     value={settingsDraft.stockSymbol ?? "^KS11"}
                     onChange={(event) => setSettingsDraft({ ...settingsDraft, stockSymbol: event.target.value as StockSymbol })}
@@ -3972,7 +3703,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
             {settingsMode === "edit" && widget.type === "timer" && settingsDraft.timerOptions && (
               <section className="drawer-settings-section timer-settings" aria-label={l("Timer settings", "타이머 설정")}>
                 <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Timer mode", "타이머 모드")}</strong><small>{l("Track freely with Stopwatch or follow focused Pomodoro intervals.", "스톱워치로 자유롭게 기록하거나 뽀모도로 주기를 사용합니다.")}</small></span>
+                  <span><strong>{l("Timer mode", "타이머 모드")}</strong></span>
                   <div className="segmented-control">
                     {(["stopwatch", "pomodoro"] as const).map((timerMode) => (
                       <button type="button" className={settingsDraft.timerOptions?.mode === timerMode ? "selected" : ""} aria-pressed={settingsDraft.timerOptions?.mode === timerMode} key={timerMode} onClick={() => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, mode: timerMode } })}>
@@ -3995,22 +3726,22 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                     <span className="number-stepper"><input type="number" min="1" max="120" step="1" value={settingsDraft.timerOptions.longBreakMinutes} aria-label={l("Long break in minutes", "긴 휴식 시간(분)")} onChange={(event) => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, longBreakMinutes: Number(event.target.value) } })} /><b>{l("min", "분")}</b></span>
                   </label>
                   <label className="drawer-setting-row">
-                    <span><strong>{l("Long break interval", "긴 휴식 주기")}</strong><small>{l("After this many focus sessions", "설정한 집중 세션 수마다")}</small></span>
+                    <span><strong>{l("Long break interval", "긴 휴식 주기")}</strong></span>
                     <select value={settingsDraft.timerOptions.sessionsUntilLongBreak} aria-label={l("Focus sessions before long break", "긴 휴식 전 집중 세션 수")} onChange={(event) => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, sessionsUntilLongBreak: Number(event.target.value) } })}>
                       {Array.from({ length: 11 }, (_, index) => index + 2).map((count) => <option value={count} key={count}>{count} {l("sessions", "세션")}</option>)}
                     </select>
                   </label>
                   <div className="drawer-setting-row">
-                    <span><strong>{l("Auto-start breaks", "휴식 자동 시작")}</strong><small>{l("Start a break when focus ends.", "집중이 끝나면 휴식을 자동 시작합니다.")}</small></span>
+                    <span><strong>{l("Auto-start breaks", "휴식 자동 시작")}</strong></span>
                     <label className="switch-field"><span>{settingsDraft.timerOptions.autoStartBreaks ? l("On", "켬") : l("Off", "끔")}</span><input type="checkbox" aria-label={l("Auto-start breaks", "휴식 자동 시작")} checked={settingsDraft.timerOptions.autoStartBreaks} onChange={(event) => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, autoStartBreaks: event.target.checked } })} /><i aria-hidden="true" /></label>
                   </div>
                   <div className="drawer-setting-row">
-                    <span><strong>{l("Auto-start focus", "집중 자동 시작")}</strong><small>{l("Start the next focus session after a break.", "휴식이 끝나면 다음 집중을 자동 시작합니다.")}</small></span>
+                    <span><strong>{l("Auto-start focus", "집중 자동 시작")}</strong></span>
                     <label className="switch-field"><span>{settingsDraft.timerOptions.autoStartFocus ? l("On", "켬") : l("Off", "끔")}</span><input type="checkbox" aria-label={l("Auto-start focus", "집중 자동 시작")} checked={settingsDraft.timerOptions.autoStartFocus} onChange={(event) => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, autoStartFocus: event.target.checked } })} /><i aria-hidden="true" /></label>
                   </div>
                 </>}
                 <div className="drawer-setting-row stacked timer-alert-mode-setting">
-                  <span><strong>{l("When the alarm ends", "알람 시간 도달 시")}</strong><small>{l("Choose whether the Mac plays a sound while the widget flashes.", "위젯 점멸과 함께 소리를 재생할지 선택합니다.")}</small></span>
+                  <span><strong>{l("Alert type", "알림 방식")}</strong></span>
                   <div className="segmented-control">
                     {(["soundAndFlash", "flashOnly"] as const).map((behavior) => (
                       <button type="button" className={settingsDraft.timerOptions?.alarmBehavior === behavior ? "selected" : ""} aria-pressed={settingsDraft.timerOptions?.alarmBehavior === behavior} key={behavior} onClick={() => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, alarmBehavior: behavior } })}>
@@ -4020,7 +3751,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                   </div>
                 </div>
                 {settingsDraft.timerOptions.alarmBehavior === "soundAndFlash" && <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Alarm sound", "알림 소리")}</strong><small>{l("Choose from the system sounds installed on this Mac.", "이 Mac에 설치된 기본 시스템 알림음 중 선택합니다.")}</small></span>
+                  <span><strong>{l("Alarm sound", "알림 소리")}</strong></span>
                   <div className="timer-sound-picker">
                     <select value={settingsDraft.timerOptions.alarmSound} aria-label={l("Alarm sound", "알림 소리")} onChange={(event) => setSettingsDraft({ ...settingsDraft, timerOptions: { ...settingsDraft.timerOptions!, alarmSound: event.target.value as MacOSAlertSound } })}>
                       {MACOS_ALERT_SOUNDS.map((sound) => <option value={sound} key={sound}>{sound}</option>)}
@@ -4034,7 +3765,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
               <>
                 <section className="drawer-settings-section" aria-label={l("Bluetooth display settings", "Bluetooth 표시 설정")}>
                   <div className="drawer-setting-row">
-                    <span><strong>{l("Show icons", "아이콘 표시")}</strong><small>{l("Show device-type icons inside each ring.", "기기 유형 아이콘을 그래프 안에 표시합니다.")}</small></span>
+                    <span><strong>{l("Show icons", "아이콘 표시")}</strong></span>
                     <label className="switch-field">
                       <span>{settingsDraft.deviceOptions.showIcon ? l("On", "켬") : l("Off", "끔")}</span>
                       <input
@@ -4047,7 +3778,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                     </label>
                   </div>
                   <label className="drawer-setting-row">
-                    <span><strong>{l("Device name", "기기 이름 표시")}</strong><small>{l("Choose where each connected device name appears.", "각 연결 기기의 이름 위치를 선택합니다.")}</small></span>
+                    <span><strong>{l("Device name", "기기 이름 표시")}</strong></span>
                     <select
                       value={settingsDraft.deviceOptions.deviceNamePosition}
                       aria-label={l("Device name position", "기기 이름 위치")}
@@ -4057,7 +3788,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                     </select>
                   </label>
                   <label className="drawer-setting-row">
-                    <span><strong>{l("Battery percentage", "배터리 잔량 텍스트 표시")}</strong><small>{l("Choose where the battery percentage appears.", "배터리 퍼센트가 표시될 위치를 선택합니다.")}</small></span>
+                    <span><strong>{l("Battery percentage", "배터리 잔량 텍스트 표시")}</strong></span>
                     <select
                       value={settingsDraft.deviceOptions.batteryTextPosition}
                       aria-label={l("Battery percentage position", "배터리 잔량 위치")}
@@ -4116,7 +3847,7 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                   </div>
                 </div>}
                 {settingsMode === "edit" && <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Cities", "표시할 지역")}</strong><small>{l(`Up to 4 · ${settingsDraft.worldClockOptions.zones.length}/4 selected`, `최대 4개 · ${settingsDraft.worldClockOptions.zones.length}/4 선택`)}</small></span>
+                  <span><strong>{l("Cities", "표시할 지역")}</strong><small>{l(`${settingsDraft.worldClockOptions.zones.length} of 4`, `${settingsDraft.worldClockOptions.zones.length}/4개`)}</small></span>
                   <div className="timezone-options" role="group" aria-label={l("Select world clock cities", "세계 시간 지역 선택")}>
                     {WORLD_TIME_ZONES.map((zone) => {
                       const selected = settingsDraft.worldClockOptions!.zones.includes(zone.value);
@@ -4155,23 +3886,22 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
                           const file = event.currentTarget.files?.[0];
                           event.currentTarget.value = "";
                           if (!file) return;
-                          setPhotoDraftBusy(true);
-                          setPhotoDraftError(null);
-                          void preparePhotoAsset(file).then((data) => {
-                            setPhotoDraftData(data);
-                            setSettingsDraft((current) => current ? { ...current, photoOptions: { ...(current.photoOptions ?? DEFAULT_PHOTO_WIDGET_OPTIONS), fileName: file.name } } : current);
-                          }).catch((error: unknown) => setPhotoDraftError(error instanceof Error ? error.message : l("Could not read the photo.", "사진을 읽지 못했습니다."))).finally(() => setPhotoDraftBusy(false));
+                          void selectPhoto(file).then((selected) => {
+                            if (selected) setSettingsDraft((current) => current?.photoOptions
+                              ? { ...current, photoOptions: { ...current.photoOptions, fileName: file.name } }
+                              : current);
+                          });
                         }}
                       />
                       <PhotoGlyph />
                       <span>{photoDraftBusy ? l("Optimizing photo…", "사진 최적화 중…") : l("Choose Photo", "사진 선택")}</span>
                     </label>
-                    {(settingsDraft.photoOptions.fileName || photoDraftData) && <button type="button" className="photo-remove-button" onClick={() => { setPhotoDraftData(null); setSettingsDraft({ ...settingsDraft, photoOptions: { ...settingsDraft.photoOptions!, fileName: undefined } }); }}>{l("Remove Photo", "사진 지우기")}</button>}
+                    {(settingsDraft.photoOptions.fileName || photoDraftData) && <button type="button" className="photo-remove-button" disabled={photoDraftBusy} onClick={() => { setPhotoDraftError(null); setPhotoDraftData(null); setSettingsDraft({ ...settingsDraft, photoOptions: { ...settingsDraft.photoOptions!, fileName: undefined } }); }}>{l("Remove Photo", "사진 지우기")}</button>}
                   </div>
                   {photoDraftError && <p className="photo-picker-error" role="alert">{photoDraftError}</p>}
                 </div>}
                 {settingsMode === "style" && <div className="drawer-setting-row stacked">
-                  <span><strong>{l("Fit", "맞춤 방식")}</strong><small>{l("Fill covers the widget; Fit shows the entire photo.", "채우기는 위젯을 가득 채우고, 전체 보기는 사진을 자르지 않습니다.")}</small></span>
+                  <span><strong>{l("Fit", "맞춤 방식")}</strong><small>{l("Fit keeps the entire photo visible.", "전체 보기는 사진을 자르지 않습니다.")}</small></span>
                   <div className="segmented-control">
                     {(["cover", "contain"] as PhotoFit[]).map((fit) => (
                       <button type="button" className={settingsDraft.photoOptions?.fit === fit ? "selected" : ""} aria-pressed={settingsDraft.photoOptions?.fit === fit} key={fit} onClick={() => setSettingsDraft({ ...settingsDraft, photoOptions: { ...settingsDraft.photoOptions!, fit } })}>
@@ -4187,52 +3917,56 @@ function WidgetCanvas({ renderWidget, deviceProfiles, bluetoothDevices, onDevice
       })()}
 
       {deleteId && (
-        <WidgetModal title={l("Remove this widget?", "위젯을 삭제할까요?")} subtitle={l(`You can add ${nameForId(deleteId)} again later.`, `${nameForId(deleteId)} 위젯은 다시 추가할 수 있습니다.`)} onClose={() => setDeleteId(null)} className="confirm-modal">
+        <WidgetModal title={l(`Remove ${nameForId(deleteId)}`, `${nameForId(deleteId)} 삭제`)} subtitle={l("This removes the widget and its saved data from every layout.", "모든 배치에서 이 위젯과 저장된 데이터가 삭제됩니다.")} onClose={() => setDeleteId(null)} className="confirm-modal">
           <footer className="modal-actions confirm-actions">
             <button type="button" onClick={() => setDeleteId(null)}>{l("Cancel", "취소")}</button>
             <button type="button" className="danger-filled" onClick={() => removeWidget(deleteId)}>{l("Remove", "삭제")}</button>
           </footer>
         </WidgetModal>
       )}
-      {onboardingOpen && <Onboarding initialLanguage={language} onComplete={completeOnboarding} />}
+      {onboardingOpen && <Onboarding initialLanguage={language} onComplete={completeOnboarding} onCancel={reconfiguring ? () => { setOnboardingOpen(false); setReconfiguring(false); setPreferencesOpen(true); } : undefined} />}
     </>
   );
 }
 
-export function Dashboard() {
-  const weather = useWeather();
-  const status = useSystemStatus();
-  const { profiles: deviceProfiles, setDeviceIcon } = useDeviceProfiles(status.bluetooth);
+function useWidgetData(instances: WidgetInstance[], enabled: boolean) {
+  const weather = useWeather(enabled && instances.some((widget) => widget.type === "weather"));
+  const metrics = useMemo(() => {
+    const visible = new Set(instances.map(widget => widget.type));
+    return systemMetrics.filter(name => visible.has(name === "memory" ? "ram" : name)).join(",");
+  }, [instances]);
+  const store = useSystemStatus(
+    enabled,
+    metrics,
+    instances.some((widget) => widget.type === "music"),
+    instances.some((widget) => widget.type === "devices"),
+  );
+  const bluetooth = useMetric(store, "bluetooth");
+  const { profiles: deviceProfiles, setDeviceIcon } = useDeviceProfiles(bluetooth);
   const renderWidget = useCallback((widget: WidgetInstance, overrides?: WidgetRenderOverrides) => {
     switch (widget.type) {
       case "clock": return <ClockWidget theme={sanitizeClockTheme("clock", widget.clockTheme)} />;
       case "digitalClock": return <DigitalClockWidget theme={sanitizeClockTheme("digitalClock", widget.clockTheme)} />;
       case "date": return <DateWidget />;
-      case "stock": return <StockWidget symbol={widget.stockSymbol ?? "^KS11"} />;
+      case "stock": return <StockWidget enabled={enabled} symbol={widget.stockSymbol ?? "^KS11"} />;
       case "weather": return <WeatherWidget weather={weather} />;
-      case "music": return <MusicWidget value={status.nowPlaying} />;
-      case "cpu": return <CPUGauge status={status} />;
-      case "gpu": return <GPUGauge status={status} />;
-      case "ram": return <RAMGauge status={status} />;
-      case "battery": return <BatteryWidget status={status} />;
-      case "devices": return <DevicesWidget status={status} profiles={deviceProfiles} options={widget.deviceOptions ?? DEFAULT_DEVICE_WIDGET_OPTIONS} />;
-      case "temperature": return <TemperatureWidget status={status} />;
-      case "network": return <NetworkWidget status={status} />;
+      case "music": return <MusicWidget store={store} />;
+      case "cpu": return <CPUGauge store={store} />;
+      case "gpu": return <GPUGauge store={store} />;
+      case "ram": return <RAMGauge store={store} />;
+      case "battery": return <BatteryWidget store={store} />;
+      case "devices": return <DevicesWidget bluetooth={bluetooth} profiles={deviceProfiles} options={widget.deviceOptions ?? DEFAULT_DEVICE_WIDGET_OPTIONS} />;
+      case "temperature": return <TemperatureWidget store={store} />;
+      case "network": return <NetworkWidget store={store} />;
       case "worldClock": return <WorldClockWidget options={sanitizeWorldClockOptions(widget.worldClockOptions)} />;
       case "photo": return <PhotoWidget widgetId={widget.id} options={sanitizePhotoWidgetOptions(widget.photoOptions, widget.id)} previewData={overrides?.photoData} />;
-      case "storage": return <StorageWidget status={status} />;
+      case "storage": return <StorageWidget store={store} />;
       case "timer": return <TimerWidget widgetId={widget.id} options={sanitizeTimerOptions(widget.timerOptions)} style={sanitizeTimerStyle(widget.timerStyle)} preview={overrides?.timerPreview} />;
     }
-  }, [deviceProfiles, status, weather]);
+  }, [deviceProfiles, bluetooth, store, weather, enabled]);
+  return { renderWidget, deviceProfiles, bluetoothDevices: bluetooth, onDeviceIconChange: setDeviceIcon };
+}
 
-  return (
-    <main className="widget-dashboard">
-      <WidgetCanvas
-        renderWidget={renderWidget}
-        deviceProfiles={deviceProfiles}
-        bluetoothDevices={status.bluetooth}
-        onDeviceIconChange={setDeviceIcon}
-      />
-    </main>
-  );
+export function Dashboard() {
+  return <main className="widget-dashboard"><WidgetCanvas /></main>;
 }

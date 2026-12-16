@@ -15,11 +15,14 @@ Requirements are macOS 13+, Node.js 22.13+, npm, and Xcode Command Line Tools.
 
 ```sh
 npm ci
+npx playwright install webkit
 npm run check
-npm run build:agent
+npm run test:ui
+npm run build:app
+npm run test:package
 ```
 
-Use `npm run build:local` and `npm run build:agent` during development. Run `npm run install:app` only when you intend to replace `/Applications/Oh My Ambient.app` and its Desktop Alias.
+The bundle in `build/` can be opened directly. Quit any existing copy first. Local builds use the same data and loopback port as an installed app. Only run `npm run install:app` to replace a copy in `/Applications`. There is no Desktop shortcut step.
 
 ## Project boundaries
 
@@ -41,20 +44,12 @@ When adding a widget, review at least:
 - `components/Dashboard.tsx`
 - `components/Onboarding.tsx` and `components/creatorPreset.ts`
 - `components/localization.ts`
+- `components/WidgetPicker.tsx` and `app/widget-sizes.css`
 - `app/globals.css`
 - relevant tests in `tests/`
 
 ## Pull requests
 
-Keep changes focused and explain user-visible behavior, privacy/network implications, and migration requirements. Before submitting:
-
-```sh
-npm run lint
-npm run typecheck
-npm test
-npm run build:local
-npm run build:agent
-npm run build:launcher
-```
+Keep changes focused and explain user-visible behavior, privacy/network implications, and migration requirements. Run the checks above before submitting. For a second rendering engine, run `UI_ENGINE=chromium UI_CHANNEL=chrome npm run test:ui` on a Mac with Chrome installed.
 
 Do not commit generated build products, local settings, screenshots containing private data, tokens, signing identities, or certificates.

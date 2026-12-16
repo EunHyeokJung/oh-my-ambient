@@ -247,28 +247,35 @@ function nearestOpenRect(
   if (!placed.some((candidate) => rectsOverlap(original, candidate))) return original;
 
   if (preferred) {
-    const preferredRect = clampRect({ ...original, ...preferred }, item.id, columns);
+    // The vacated widget can be a different size. Only borrow its position.
+    const preferredRect = clampRect({ ...original, x: preferred.x, y: preferred.y }, item.id, columns);
     if (!placed.some((candidate) => rectsOverlap(preferredRect, candidate))) return preferredRect;
   }
 
-  const highestBottom = Math.max(0, ...placed.map((candidate) => candidate.y + candidate.h));
-  const searchBottom = Math.max(highestBottom + 40, original.y + 40);
-  let best: GridRect | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
-
-  for (let y = 0; y <= searchBottom; y += 1) {
-    for (let x = 0; x <= columns - original.w; x += 1) {
-      const candidate = { ...original, x, y };
-      if (placed.some((placedItem) => rectsOverlap(candidate, placedItem))) continue;
-      const score = Math.abs(x - original.x) + Math.abs(y - original.y) * 1.15;
-      if (score < bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
+  // The closest free row is either the requested row or flush against a
+  // neighbor. This also bounds work independently of saved row coordinates.
+  const rows = new Set([0, original.y]);
+  for (const other of placed) {
+    rows.add(other.y + other.h);
+    if (other.y >= original.h) rows.add(other.y - original.h);
   }
 
-  return best ?? { ...original, x: 0, y: highestBottom };
+  let best: GridRect | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const y of Array.from(rows).sort((a, b) => a - b)) {
+    const vertical = Math.abs(y - original.y) * 1.15;
+    if (vertical >= bestScore) continue;
+    for (let x = 0; x <= columns - original.w; x += 1) {
+      const score = Math.abs(x - original.x) + vertical;
+      if (score >= bestScore) continue;
+      const candidate = { ...original, x, y };
+      if (placed.some((other) => rectsOverlap(candidate, other))) continue;
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  // The row immediately below the last widget always fits.
+  return best ?? { ...original, x: 0, y: Math.max(...rows) };
 }
 
 export function appendWidgetLayout(
@@ -293,22 +300,25 @@ export function resolveLayout(
   if (pinned.has(moved.id)) return current.map((item) => ({ ...item }));
   const normalizedMoved = { ...snapRect(moved, moved.id, columns), id: moved.id };
   const vacated = current.find((item) => item.id === moved.id);
-  const placed: WidgetLayoutItem[] = current
-    .filter((item) => item.id !== moved.id && pinned.has(item.id))
-    .map((item) => ({ id: item.id, ...snapRect(item, item.id, columns) }));
-  const openMoved = nearestOpenRect(normalizedMoved, placed, columns);
-  placed.push({ id: moved.id, ...openMoved });
-
+  const fixed = current.filter((item) => item.id !== moved.id && pinned.has(item.id));
+  const destination = { id: moved.id, ...nearestOpenRect(normalizedMoved, fixed, columns) };
+  const placed = [...fixed, destination];
+  const displaced: WidgetLayoutItem[] = [];
   for (const item of current) {
     if (item.id === moved.id || pinned.has(item.id)) continue;
-    const nextRect = nearestOpenRect(item, placed, columns, vacated);
-    placed.push({ ...nextRect, id: item.id });
+    if (rectsOverlap(item, destination)) displaced.push(item);
+    else placed.push(item);
   }
 
-  const order = current.map((item) => item.id);
-  if (!order.includes(moved.id)) order.push(moved.id);
-  return order.map((id) => placed.find((item) => item.id === id))
-    .filter((item): item is WidgetLayoutItem => Boolean(item));
+  // Reserve unaffected widgets before offering the freed space. A stable
+  // spatial order makes a drop independent of rendering or shuffle order.
+  for (const item of rowMajorItems(displaced)) {
+    placed.push({ id: item.id, ...nearestOpenRect(item, placed, columns, vacated) });
+  }
+  const byId = new Map(placed.map((item) => [item.id, item]));
+  const result = current.map((item) => byId.get(item.id) ?? item);
+  if (!vacated) result.push(destination);
+  return result;
 }
 
 function rowMajorItems(current: WidgetLayoutItem[]) {
@@ -320,10 +330,10 @@ function packLayout(items: WidgetLayoutItem[], columns: number, fixed: WidgetLay
 
   for (const item of items) {
     const size = snapRect({ ...item, x: 0, y: 0 }, item.id, columns);
-    const highestBottom = Math.max(0, ...placed.map((candidate) => candidate.y + candidate.h));
+    const rows = new Set([0, ...placed.map((candidate) => candidate.y + candidate.h)]);
     let openRect: GridRect | null = null;
 
-    for (let y = 0; y <= highestBottom; y += 1) {
+    for (const y of Array.from(rows).sort((a, b) => a - b)) {
       for (let x = 0; x <= columns - size.w; x += 1) {
         const candidate = { ...size, x, y };
         if (!placed.some((placedItem) => rectsOverlap(candidate, placedItem))) {
@@ -334,7 +344,7 @@ function packLayout(items: WidgetLayoutItem[], columns: number, fixed: WidgetLay
       if (openRect) break;
     }
 
-    placed.push({ id: item.id, ...(openRect ?? { ...size, x: 0, y: highestBottom }) });
+    placed.push({ id: item.id, ...(openRect ?? { ...size, x: 0, y: Math.max(...rows) }) });
   }
 
   return placed;
@@ -370,7 +380,8 @@ export function randomizeLayout(
   }
 
   const arranged = packLayout(shuffled, columns, fixed);
-  return arranged;
+  const byId = new Map(arranged.map((item) => [item.id, item]));
+  return current.map((item) => byId.get(item.id) ?? item);
 }
 
 export function sanitizeLayout(
@@ -396,13 +407,16 @@ export function sanitizeLayout(
     const preferred = PREFERRED_SIZE[mode][type];
     const fallback = defaults.find((item) => item.id === id) ?? { id, x: 0, y: 0, ...preferred };
     const raw = rawById.get(id);
+    const rowLimit = Math.max(128, widgetIds.length * columns);
+    const row = finiteOr(raw?.y, fallback.y);
+    const height = finiteOr(raw?.h, fallback.h);
     const candidate = {
       id,
       ...snapRect({
         x: finiteOr(raw?.x, fallback.x),
-        y: finiteOr(raw?.y, fallback.y),
+        y: row > rowLimit ? fallback.y : row,
         w: finiteOr(raw?.w, fallback.w),
-        h: finiteOr(raw?.h, fallback.h),
+        h: height > rowLimit ? fallback.h : height,
       }, id, columns),
     };
     const rect = nearestOpenRect(candidate, result, columns);

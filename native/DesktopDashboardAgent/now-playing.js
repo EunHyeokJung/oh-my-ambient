@@ -89,17 +89,34 @@ function run(arguments) {
     return sendMediaCommand(arguments[1], arguments[2]);
   }
 
-  const includeArtwork = arguments.length > 0 && arguments[0] === "1";
+  if (arguments[0] === "sample") return sampleOnDemand();
+  return JSON.stringify(readMetadata(arguments[0] === "1"));
+}
+
+// The collector writes one byte for each requested reading. EOF closes this
+// helper when the agent quits. It never polls or changes the player itself.
+function sampleOnDemand() {
+  const input = $.NSFileHandle.fileHandleWithStandardInput;
+  const output = $.NSFileHandle.fileHandleWithStandardOutput;
+  const cache = { identity: null, retryAt: 0 };
+  while (Number(input.readDataOfLength(1).length) === 1) {
+    const metadata = readMetadata(true, cache);
+    if (!metadata.title) cache.identity = null;
+    output.writeData($(JSON.stringify(metadata) + "\n").dataUsingEncoding($.NSUTF8StringEncoding));
+  }
+}
+
+function readMetadata(includeArtwork, cache) {
   if (!loadMediaRemote()) {
-    return JSON.stringify({ available: false });
+    return { available: false };
   }
 
   const request = $.NSClassFromString("MRNowPlayingRequest");
-  if (!request) return JSON.stringify({ available: false });
+  if (!request) return { available: false };
 
   const item = request.localNowPlayingItem;
   const playerPath = request.localNowPlayingPlayerPath;
-  if (!item && !playerPath) return JSON.stringify({ available: false });
+  if (!item && !playerPath) return { available: false };
 
   const info = item ? item.nowPlayingInfo : null;
   const client = playerPath ? playerPath.client : null;
@@ -122,6 +139,15 @@ function run(arguments) {
     bundleIdentifier: unwrap(client ? client.bundleIdentifier : null),
   };
 
+  if (cache) {
+    const identity = JSON.stringify([output.title, output.artist, output.album]);
+    includeArtwork = Boolean(output.title) && (identity !== cache.identity || Date.now() >= cache.retryAt);
+    if (includeArtwork) {
+      cache.identity = identity;
+      cache.retryAt = Date.now() + 60000;
+    }
+  }
+
   if (includeArtwork) {
     try {
       const artworkData = info
@@ -131,7 +157,7 @@ function run(arguments) {
         info,
         "kMRMediaRemoteNowPlayingInfoArtworkMIMEType"
       );
-      output.artworkBase64 = artworkData
+      output.artworkBase64 = artworkData && artworkData.length <= 5000000
         ? unwrap(artworkData.base64EncodedStringWithOptions(0))
         : null;
     } catch (_) {
@@ -139,5 +165,5 @@ function run(arguments) {
     }
   }
 
-  return JSON.stringify(output);
+  return output;
 }

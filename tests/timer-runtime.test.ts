@@ -6,8 +6,10 @@ import {
   createTimerRuntime,
   dismissTimerAlarm,
   markTimerAlarmSoundPlayed,
+  nextTimerDelay,
   resetTimerRuntime,
   sanitizeTimerOptions,
+  sanitizeTimerRuntime,
   setTimerAlarm,
   setTimerAlarmDuration,
   setTimerPomodoroDuration,
@@ -150,4 +152,46 @@ test("timer ships four structurally distinct digital and analog styles", () => {
   assert.equal(new Set(TIMER_STYLE_PRESETS.map((preset) => preset.layout)).size, 8);
   assert.equal(sanitizeTimerStyle("timer-analog-orbit"), "timer-analog-orbit");
   assert.equal(sanitizeTimerStyle("unknown"), "timer-digital-focus");
+});
+
+test("restoring a running stopwatch after midnight counts only the new day's work", () => {
+  const before = new Date(2026, 7, 8, 23, 57, 0).getTime();
+  const after = new Date(2026, 7, 9, 0, 2, 0).getTime();
+  const started = toggleTimerRuntime(createTimerRuntime(DEFAULT_TIMER_OPTIONS, before), DEFAULT_TIMER_OPTIONS, before);
+  const restored = sanitizeTimerRuntime(started, DEFAULT_TIMER_OPTIONS, after);
+  const snapshot = timerSnapshot(restored, DEFAULT_TIMER_OPTIONS, after);
+  assert.equal(snapshot.todayWorkMs, 120_000);
+  assert.equal(snapshot.elapsedMs, 300_000);
+});
+
+test("a running Pomodoro restored across midnight counts only focus time since midnight", () => {
+  const options = sanitizeTimerOptions({ mode: "pomodoro", focusMinutes: 5, autoStartBreaks: true });
+  const before = new Date(2026, 7, 8, 23, 57, 0).getTime();
+  const after = new Date(2026, 7, 9, 0, 3, 0).getTime();
+  const started = toggleTimerRuntime(createTimerRuntime(options, before), options, before);
+  const restored = sanitizeTimerRuntime(started, options, after);
+  const snapshot = timerSnapshot(restored, options, after);
+  assert.equal(snapshot.runtime.phase, "shortBreak");
+  assert.equal(snapshot.todayWorkMs, 120_000);
+  assert.equal(snapshot.elapsedMs, 60_000);
+  assert.equal(snapshot.runtime.alarmTriggeredAt, before + 300_000);
+});
+
+test("timer wakeups follow the visible second and keep just the alarm or phase deadline when hidden", () => {
+  const options = DEFAULT_TIMER_OPTIONS;
+  const running = toggleTimerRuntime(createTimerRuntime(options, baseTime), options, baseTime);
+  const now = baseTime + 260;
+  const clock = timerSnapshot(running, options, now);
+  assert.equal(nextTimerDelay(clock, now, true), 740);
+  assert.equal(nextTimerDelay(clock, now, false), null);
+  const alarm = setTimerAlarmDuration(running, options, 1_500, baseTime);
+  assert.equal(nextTimerDelay(timerSnapshot(alarm, options, now), now, false), 1_240);
+  assert.equal(nextTimerDelay(timerSnapshot(alarm, options, now), now, true), 240);
+  const focus = sanitizeTimerOptions({ mode: "pomodoro" });
+  const started = toggleTimerRuntime(createTimerRuntime(focus, baseTime), focus, baseTime);
+  assert.equal(nextTimerDelay(timerSnapshot(started, focus, now), now, false), 25 * 60_000 - 260);
+  const paused = toggleTimerRuntime(running, options, now);
+  const nextDay = new Date(2026, 7, 9, 0, 0, 0).getTime();
+  assert.equal(nextTimerDelay(timerSnapshot(paused, options, now), now, true), nextDay - now);
+  assert.equal(nextTimerDelay(timerSnapshot(paused, options, nextDay), nextDay, true), null);
 });

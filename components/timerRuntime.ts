@@ -181,8 +181,9 @@ export function timerPhaseDurationMs(optionsValue: TimerOptions, phase: TimerPha
   return minutes * 60 * 1000;
 }
 
-function workOverlapMs(start: number, end: number, dayChanged: boolean, dayStart: number) {
-  if (!dayChanged) return Math.max(0, end - start);
+// A restored record can already have today's key while its running segment
+// still starts yesterday. Always intersect the segment with today's date.
+function workOverlapMs(start: number, end: number, dayStart: number) {
   return Math.max(0, end - Math.max(start, dayStart));
 }
 
@@ -229,7 +230,7 @@ export function advanceTimerRuntime(value: TimerRuntimeState, optionsValue: Time
   if (options.mode === "stopwatch") {
     const delta = now - next.startedAt;
     next.elapsedMs += delta;
-    next.todayWorkMs += workOverlapMs(next.startedAt, now, dayChanged, dayStart);
+    next.todayWorkMs += workOverlapMs(next.startedAt, now, dayStart);
     next.startedAt = now;
     return next;
   }
@@ -244,7 +245,7 @@ export function advanceTimerRuntime(value: TimerRuntimeState, optionsValue: Time
     const duration = currentPomodoroPhaseDurationMs(next, options);
     const timeToBoundary = Math.max(0, duration - next.elapsedMs);
     const consumed = Math.min(remainingDelta, timeToBoundary);
-    if (next.phase === "focus") next.todayWorkMs += workOverlapMs(cursor, cursor + consumed, dayChanged, dayStart);
+    if (next.phase === "focus") next.todayWorkMs += workOverlapMs(cursor, cursor + consumed, dayStart);
     next.elapsedMs += consumed;
     cursor += consumed;
     remainingDelta -= consumed;
@@ -282,6 +283,28 @@ export function timerSnapshot(value: TimerRuntimeState, optionsValue: TimerOptio
       || runtime.alarmTriggeredAt !== value.alarmTriggeredAt
       || runtime.alarmSoundPlayedAt !== value.alarmSoundPlayedAt,
   };
+}
+
+export function nextTimerDelay(snapshot: TimerSnapshot, now: number, visible: boolean): number | null {
+  const { runtime, alarmRemainingMs, remainingMs, elapsedMs } = snapshot;
+  let delay = alarmRemainingMs ?? Infinity;
+  if (runtime.running && runtime.mode === "pomodoro") delay = Math.min(delay, remainingMs);
+  if (visible) {
+    if (runtime.running || alarmRemainingMs !== null) {
+      // Text labels change only at whole seconds. A countdown rounds up.
+      if (runtime.running) {
+        const tick = runtime.mode === "pomodoro" ? remainingMs % 1000 || 1000 : 1000 - elapsedMs % 1000;
+        delay = Math.min(delay, tick);
+      }
+      if (alarmRemainingMs !== null) delay = Math.min(delay, alarmRemainingMs % 1000 || 1000);
+    }
+    if (snapshot.todayWorkMs > 0) {
+      const midnight = new Date(now);
+      midnight.setHours(24, 0, 0, 0);
+      delay = Math.min(delay, midnight.getTime() - now);
+    }
+  }
+  return Number.isFinite(delay) ? Math.max(1, delay) : null;
 }
 
 export function toggleTimerRuntime(value: TimerRuntimeState, optionsValue: TimerOptions, now = Date.now()) {
@@ -365,7 +388,8 @@ export function loadTimerRuntime(widgetId: string, options: TimerOptions, now = 
   if (typeof window === "undefined") return createTimerRuntime(options, now);
   try {
     const saved = window.localStorage.getItem(timerRuntimeStorageKey(widgetId));
-    return saved ? sanitizeTimerRuntime(JSON.parse(saved), options, now) : createTimerRuntime(options, now);
+    if (!saved) return createTimerRuntime(options, now);
+    return advanceTimerRuntime(sanitizeTimerRuntime(JSON.parse(saved), options, now), options, now);
   } catch {
     return createTimerRuntime(options, now);
   }

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -32,8 +32,11 @@ jobs:
       - name: Verify React application
         run: npm run check
 
-      - name: Build native collector
-        run: npm run build:agent
+      - name: Install WebKit
+        run: npx playwright install webkit
 
-      - name: Build AppKit launcher
-        run: npm run build:launcher
+      - name: Verify layouts and interactions
+        run: npm run test:ui
+
+      - name: Build and verify the app in temporary directories
+        run: npm run build:app && npm run test:package

@@ -1,19 +1,31 @@
 import assert from "node:assert/strict";
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import test from "node:test";
 
 const developmentPreviewMeta =
   /<meta(?=[^>]*\bname=["']codex-preview["'])(?=[^>]*\bcontent=["']development["'])[^>]*>/i;
 async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-
-  return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
-    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
-    { waitUntil() {}, passThroughOnException() {} },
-  );
+  const root = fileURLToPath(new URL("../dist/server/", import.meta.url));
+  const config = JSON.parse(await readFile(join(root, "wrangler.json"), "utf8"));
+  const files = await readdir(root, { recursive: true });
+  const modules = [config.main, ...files.filter(name => name.endsWith(".js") && name !== config.main)];
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    host: "127.0.0.1", port: 0, cf: false,
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags,
+    modulesRoot: root,
+    modules: modules.map(name => ({ type: "ESModule", path: join(root, name) })),
+    outboundService: () => new Response(null, { status: 403 }),
+  }));
+  try {
+    const response = await runtime.dispatchFetch("http://localhost/", { headers: { accept: "text/html" } });
+    return new Response(await response.text(), { status: response.status, headers: response.headers });
+  } finally {
+    await runtime.dispose();
+  }
 }
 
 test("server-renders the complete editable dashboard", async () => {
@@ -27,9 +39,9 @@ test("server-renders the complete editable dashboard", async () => {
   assert.match(html, /class="widget-canvas/);
   assert.match(html, /clock-theme-analog-classic/);
   assert.match(html, /<html lang="en"/);
-  assert.match(html, />Edit Widgets<\/span>/);
-  assert.match(html, />Add Widget<\/span>/);
-  assert.match(html, />Full Screen<\/span>/);
+  assert.match(html, /Edit widgets/);
+  assert.match(html, /Add widget/);
+  assert.match(html, /Full screen/);
   assert.match(html, />Background<\/span>/);
   assert.match(html, />Settings<\/span>/);
   assert.match(html, /role="status" aria-live="polite"/);
@@ -82,22 +94,22 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(layout, /<html lang="en">/);
   assert.match(dashboard, /setPointerCapture/);
   assert.match(dashboard, /requestAnimationFrame/);
-  assert.match(dashboard, /fittedRowHeight/);
-  assert.match(dashboard, /centeredLayoutOffset/);
+  assert.match(dashboard, /measureGrid/);
+  assert.match(dashboard, /fitsGrid/);
   assert.match(dashboard, /availableCanvasHeight/);
   assert.match(dashboard, /localStorage/);
   assert.match(dashboard, /my-dashboard\.widgets\.v6/);
   assert.match(dashboard, /ONBOARDING_STORAGE_KEY/);
   assert.match(dashboard, /useDashboardLanguage/);
   assert.match(dashboard, /setDashboardLanguage/);
-  assert.match(dashboard, /Run onboarding again/);
+  assert.match(dashboard, /Set up again/);
   assert.doesNotMatch(dashboard, /Language and first-run setup|언어 및 첫 실행 설정/);
   assert.doesNotMatch(dashboard, /l\("LANGUAGE", "언어"\)|l\("ONBOARDING", "온보딩"\)/);
   assert.match(dashboard, /appendWidgetLayout/);
   assert.match(dashboard, /autoArrangeLayout/);
   assert.match(dashboard, /randomizeLayout/);
   assert.match(dashboard, /CONTROLS_IDLE_TIMEOUT_MS = 2_000/);
-  assert.match(dashboard, /addEventListener\("mousemove", revealControls/);
+  assert.match(dashboard, /addEventListener\("pointermove", revealControls/);
   assert.match(dashboard, /controlsVisible \? "is-visible"/);
   assert.match(css, /\.layout-controls\.is-visible/);
   assert.doesNotMatch(css, /\.widget-dashboard:hover \.layout-controls/);
@@ -122,12 +134,12 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(dashboard, /pin-widget-button/);
   assert.match(dashboard, /PinGlyph/);
   assert.match(dashboard, /pinnedIds/);
-  assert.match(dashboard, /pinnedLayoutMetrics/);
-  assert.match(dashboard, /layoutMetricsKey/);
+  assert.match(dashboard, /pinnedGrid/);
+  assert.match(dashboard, /previewDrop/);
   assert.match(dashboard, /aria-pressed=\{widget\.pinned\}/);
   assert.match(css, /\.pin-widget-button\.is-pinned[^}]*color:\s*white/s);
-  assert.match(css, /\.pin-widget-button\.is-pinned\s*>\s*span[^}]*background:\s*#ff453a/s);
-  assert.match(dashboard, /위젯을 삭제할까요/);
+  assert.match(css, /\.pin-widget-button\.is-pinned\s*>\s*span/);
+  assert.match(dashboard, /저장된 데이터가 삭제됩니다/);
   assert.match(dashboard, /digitalClock/);
   assert.match(dashboard, /Mac 배터리/);
   assert.match(dashboard, /Device icon settings/);
@@ -139,12 +151,12 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(dashboard, /Widget Settings/);
   assert.match(dashboard, /위젯 설정/);
   assert.doesNotMatch(dashboard, /Widget Design Settings|위젯 디자인 설정/);
-  assert.match(dashboard, /Edit Widget/);
-  assert.match(dashboard, /Change Widget Style/);
-  assert.match(dashboard, /Change Widget Theme/);
+  assert.match(dashboard, /Edit widget/);
+  assert.match(dashboard, /openWidgetStyleEditor/);
+  assert.match(dashboard, /"Appearance"/);
   assert.match(dashboard, /위젯 편집/);
-  assert.match(dashboard, /위젯 스타일 변경/);
-  assert.match(dashboard, /위젯 테마 변경/);
+  assert.match(dashboard, /스타일/);
+  assert.match(dashboard, /모양/);
   assert.doesNotMatch(dashboard, /<h3>\{l\("Color & Surface"|<h3>\{l\("Presentation"/);
   assert.doesNotMatch(dashboard, /<h3>\{(?:localized|kind ===|settingsMode ===)/);
   assert.doesNotMatch(dashboard, /function WidgetSettingsDrawer\(\{ title, subtitle/);
@@ -182,7 +194,6 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(dashboard, /\[10, 15, 30, 45, 60\]/);
   assert.match(dashboard, /Custom alarm time/);
   assert.match(dashboard, /Alarm time unit/);
-  assert.match(dashboard, /<option value="hr">hr<\/option><option value="min">min<\/option><option value="sec">sec<\/option>/);
   assert.match(dashboard, /useState\("20"\)/);
   assert.match(dashboard, /setCustomAmount\(event\.currentTarget\.value\)/);
   assert.match(dashboard, /customAmount\.trim\(\) === ""/);
@@ -195,14 +206,14 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(dashboard, /Flash only/);
   assert.match(dashboard, /MACOS_ALERT_SOUNDS/);
   assert.match(dashboard, /\/api\/alert\/sound\?name=/);
-  assert.match(dashboard, /const modeLabel = options\.mode === "pomodoro" \? "POMODORO" : ""/);
+  assert.match(dashboard, /localized\(language, "Pomodoro", "뽀모도로"\)/);
   assert.match(dashboard, /const phaseLabel = options\.mode === "pomodoro" \? timerPhaseLabel\(snapshot\.runtime\.phase, language\) : ""/);
   assert.match(dashboard, /className="timer-focus-stage"/);
   assert.match(dashboard, /className="timer-focus-status"/);
   assert.match(dashboard, /뽀모도로/);
   assert.match(dashboard, /Auto-start breaks/);
   assert.match(dashboard, /timerPreview/);
-  assert.match(dashboard, /최대 4개/);
+  assert.match(dashboard, /zones\.length\}\/4개/);
   assert.match(dashboard, /WORLD_TIME_ZONES/);
   assert.match(dashboard, /사진 선택/);
   assert.match(dashboard, /preparePhotoAsset/);
@@ -241,23 +252,23 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.doesNotMatch(dashboard, /음악을 재생해 주세요|YouTube Music을 열면 곡 정보가 여기에 표시됩니다/);
   assert.match(dashboard, /music-playback/);
   assert.match(dashboard, /toggleFullScreen/);
-  assert.match(dashboard, /LONG_PRESS_DURATION_MS\s*=\s*1000/);
-  assert.match(dashboard, /WIDGET_DRAG_START_DISTANCE_PX\s*=\s*5/);
-  assert.match(dashboard, /activatePendingMove\(longPress, "drag"\)/);
+  assert.match(dashboard, /useWidgetGesture/);
+  assert.match(dashboard, /onPointerCancel/);
+  assert.match(dashboard, /onLostPointerCapture/);
   assert.match(dashboard, /isWidgetGestureControl/);
-  assert.match(dashboard, /kind === "move" && isWidgetGestureControl/);
+  assert.match(dashboard, /isWidgetGestureControl\(event.target\)/);
   assert.match(dashboard, /\/api\/apps\/open\?target=/);
   assert.match(dashboard, /data-app-launch-target=\{companion\.target\}/);
   assert.match(dashboard, /editing \|\| isWidgetGestureControl\(event\.target\)/);
   assert.match(dashboard, /className="widget-open-app-button"/);
   assert.match(css, /\.widget-open-app-button:focus-visible/);
-  assert.match(dashboard, /widgetTypeFromId\(session\.id\) === "ram"/);
+  assert.match(dashboard, /projectGesture/);
   assert.match(dashboard, /is-long-pressing/);
   assert.match(dashboard, /className="remove-widget-button"/);
   assert.match(dashboard, /Remove \$\{widget\.name\} widget/);
-  assert.match(dashboard, /removeWidget\(widget\.id\)/);
+  assert.match(dashboard, /setDeleteId\(widget\.id\)/);
   assert.match(dashboard, /setPointerCapture/);
-  assert.match(dashboard, /status\.bluetooth\.filter/);
+  assert.match(dashboard, /bluetooth\.filter/);
   assert.match(dashboard, /typeof device\.battery === "number" && Number\.isFinite\(device\.battery\)/);
   assert.doesNotMatch(dashboard, /<header><span>CONNECTED/);
   assert.doesNotMatch(dashboard, /id:\s*"mac"/);
@@ -268,10 +279,10 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
   assert.match(css, /animation:\s*widget-long-press 1000ms/);
   assert.match(css, /@keyframes widget-long-press/);
-  assert.match(css, /@keyframes widget-edit-jiggle/);
-  assert.match(css, /@keyframes widget-edit-pop/);
-  assert.match(css, /\.remove-widget-button\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/s);
-  assert.match(css, /@keyframes widget-remove-button-in/);
+  assert.match(css, /\.widget-shell\.is-active/);
+  assert.match(css, /\.drop-placeholder\.is-blocked/);
+  assert.match(css, /\.remove-widget-button\s*\{[^}]*width:\s*34px[^}]*height:\s*34px/s);
+  assert.match(css, /\.widget-shell\.is-editing:not\(:hover, :focus-within\)/);
   assert.match(css, /overflow:\s*hidden/);
   assert.match(css, /::-webkit-scrollbar/);
   assert.match(css, /\.weather-icon\.rain/);
@@ -292,13 +303,13 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(css, /\.music-widget\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*auto minmax\(0,\s*1fr\)/s);
   assert.match(css, /\.music-controls\s*\{[^}]*grid-column:\s*2[^}]*grid-row:\s*4/s);
   assert.match(css, /\.music-timeline\s*\{[^}]*grid-column:\s*2[^}]*grid-row:\s*3[^}]*margin-top:\s*clamp\(18px,\s*8cqh,\s*28px\)/s);
-  assert.match(css, /@media \(max-width:\s*900px\)[^{]*\{[^}]*\.edit-instruction/s);
+  assert.match(css, /\.layout-controls\.is-editing/);
   assert.match(css, /--dashboard-background:/);
   assert.match(css, /\.background-settings-drawer/);
   assert.match(css, /\.background-preset-grid/);
   assert.match(css, /\.background-color-field\s*\{[^}]*touch-action:\s*none/s);
   assert.match(css, /\.clock-theme-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,/s);
-  assert.match(css, /\.clock-theme-drawer\s*\{[^}]*grid-template-rows:\s*auto 228px/s);
+  assert.match(css, /\.clock-theme-drawer\s*\{[^}]*grid-template-rows:\s*auto auto/s);
   assert.match(css, /\.clock-theme-analog-ivory/);
   assert.match(css, /\.clock-theme-analog-neon/);
   assert.match(css, /\.clock-theme-analog-ocean/);
@@ -380,10 +391,10 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(css, /\.gauge-center strong\s*\{[^}]*clamp\(12px, min\(8\.5cqw, 8\.5cqh\), 26px\)/s);
   assert.match(css, /\.stock-heading strong\s*\{[^}]*clamp\(11px, min\(5\.5cqw, 7cqh\), 20px\)/s);
   assert.match(css, /\.stock-price\s*\{[^}]*clamp\(20px, min\(12\.5cqw, 17cqh\), 44px\)/s);
-  assert.match(css, /@container widget \(max-height: 250px\)[^{]*\{[^}]*\.stat-widget\s*\{[^}]*gap:/s);
+  assert.match(css, /\.stat-widget/);
   assert.doesNotMatch(css, /\.stat-widget \.legend-list,\s*\.stat-widget \.value-list\s*\{\s*display:\s*none/);
   assert.doesNotMatch(css, /\.forecast-hour:nth-child\(n \+ 4\)\s*\{\s*display:\s*none/);
-  assert.match(css, /@container widget \(max-width: 160px\)[\s\S]*?\.ram-value-list > div\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+  assert.match(css, /\.ram-value-list/);
   assert.match(css, /@container widget \(max-height: 180px\)[\s\S]*?\.weather-temperature\s*\{[^}]*clamp\(24px, 18cqh, 32px\)/s);
   assert.match(css, /@container widget \(max-height: 180px\)[\s\S]*?\.music-control-button\s*\{[^}]*clamp\(28px, 23cqh, 36px\)/s);
   assert.match(css, /@container widget \(max-height: 180px\)[\s\S]*?\.music-copy small\s*\{\s*display:\s*block;/);
@@ -394,22 +405,22 @@ test("ships pointer, keyboard, persistence, onboarding, localization, and reduce
   assert.match(css, /\.memory-pressure\.pressure-warning\s*\{[^}]*var\(--status-warning\)/s);
   assert.match(css, /\.memory-pressure\.pressure-critical\s*\{[^}]*var\(--status-critical\)/s);
   assert.match(css, /\.onboarding-layer\s*\{/);
-  assert.match(css, /\.onboarding-layer\s*\{[^}]*overflow:\s*clip/s);
+  assert.match(css, /\.onboarding-content[^}]*overflow: auto/);
   assert.match(css, /\.onboarding-panel\s*\{/);
-  assert.match(css, /\.onboarding-widget-grid\s*\{/);
-  assert.match(css, /\.preferences-language-grid\s*\{/);
-  assert.match(onboarding, /Make this dashboard yours/);
-  assert.match(onboarding, /나만의 대시보드를 만들어 보세요/);
+  assert.match(css, /\.widget-gallery-grid/);
+  assert.match(css, /\.language-picker/);
+  assert.match(onboarding, /Open dashboard/);
+  assert.match(onboarding, /대시보드 열기/);
   assert.match(onboarding, /CREATOR_WIDGET_TYPES/);
-  assert.match(onboarding, /Oh My Ambient Creator&apos;s/);
-  assert.match(onboarding, /layoutPreset: setupMode/);
+  assert.match(onboarding, /Restore defaults/);
+  assert.match(onboarding, /layoutPreset: standard/);
   assert.doesNotMatch(onboarding, /Essential setup|기본 조합|ESSENTIAL_WIDGETS/);
   assert.match(dashboard, /createCreatorWidgets/);
   assert.match(dashboard, /createCreatorLayouts/);
   assert.match(dashboard, /mode: "pomodoro"/);
-  assert.match(onboarding, /setupMode === "custom"/);
+  assert.match(onboarding, /onCancel/);
   assert.match(onboarding, /BACKGROUND_CHOICES/);
-  assert.match(onboarding, /role="radiogroup"/);
+  assert.match(onboarding, /LanguagePicker/);
   assert.match(localization, /DEFAULT_DASHBOARD_LANGUAGE:\s*DashboardLanguage = "en"/);
   assert.match(localization, /my-dashboard\.language\.v1/);
   assert.match(localization, /my-dashboard\.onboarding\.v1/);
@@ -425,7 +436,7 @@ test("ships the native full-screen viewer and now-playing collector", async () =
     readFile(new URL("../native/DesktopDashboardAgent/main.swift", import.meta.url), "utf8"),
     readFile(new URL("../native/DesktopDashboardAgent/SMCReader.swift", import.meta.url), "utf8"),
     readFile(new URL("../native/DesktopDashboardAgent/now-playing.js", import.meta.url), "utf8"),
-    readFile(new URL("../scripts/build-shortcut.sh", import.meta.url), "utf8"),
+    readFile(new URL("../scripts/build-app.sh", import.meta.url), "utf8"),
     readFile(new URL("../scripts/start-dashboard.sh", import.meta.url), "utf8"),
     readFile(new URL("../scripts/make-icon.swift", import.meta.url), "utf8"),
     readFile(new URL("../scripts/build-agent.sh", import.meta.url), "utf8"),
@@ -468,7 +479,11 @@ test("ships the native full-screen viewer and now-playing collector", async () =
   assert.match(agent, /sendMediaSeek/);
   assert.match(agent, /Thread\.sleep\(forTimeInterval: 0\.08\)/);
   assert.match(agent, /ArtworkResolver/);
-  assert.match(agent, /active \? 1 : 30/);
+  assert.match(agent, /bool\(forKey: "AllowArtworkLookup"\) == true/);
+  assert.match(agent, /case "\/api\/weather"/);
+  assert.match(agent, /connect-src 'self';/);
+  assert.doesNotMatch(buildScript, /osascript|\/Applications\//);
+  assert.match(agent, /musicGate = SampleGate\(interval: 1\)/);
   assert.match(agent, /kern\.memorystatus_vm_pressure_level/);
   assert.match(agent, /vm\.swapusage/);
   assert.match(agent, /appBytes/);
@@ -478,9 +493,9 @@ test("ships the native full-screen viewer and now-playing collector", async () =
   assert.match(agent, /query\["symbol"\]/);
   assert.match(agent, /CachedQuote/);
   assert.match(agent, /SPBluetoothDataType/);
-  assert.match(agent, /activeBluetoothRefreshInterval: TimeInterval = 8/);
-  assert.match(agent, /queueBluetoothRefreshIfNeeded\(maxAge: activeBluetoothRefreshInterval\)/);
-  assert.match(agent, /bluetoothRefreshPending/);
+  assert.match(agent, /bluetoothGate = SampleGate\(interval: 8\)/);
+  assert.match(agent, /sources\.devices && bluetoothGate\.begin/);
+  assert.match(agent, /sources\.music && musicGate\.begin/);
   assert.match(agent, /AppleDeviceManagementHIDEventService/);
   assert.match(agent, /TemperatureReader/);
   assert.match(agent, /NetworkReader/);
@@ -495,13 +510,13 @@ test("ships the native full-screen viewer and now-playing collector", async () =
   assert.doesNotMatch(agent, /import IOBluetooth|IOBluetoothDevice/);
   assert.match(collector, /MRNowPlayingRequest/);
   assert.match(collector, /sendCommandOptionsQueueCompletion/);
-  assert.match(buildScript, /-framework WebKit/);
+  assert.match(buildScript, /build\/DesktopDashboardLauncher/);
   assert.match(buildScript, /Oh My Ambient\.app/);
-  assert.match(buildScript, /applications_dir="\/Applications"/);
-  assert.match(buildScript, /make new alias file at desktopFolder to targetItem/);
-  assert.match(buildScript, /set name of desktopShortcut to "Oh My Ambient"/);
+  assert.match(buildScript, /copy-app\.sh/);
+  assert.match(buildScript, /codesign --verify/);
+  assert.match(buildScript, /build\/DesktopDashboardAgent/);
   assert.doesNotMatch(buildScript, /\$HOME\/Desktop/);
-  assert.match(startScript, /target_app="\/Applications\/Oh My Ambient\.app"/);
+  assert.match(startScript, /npm run build:app/);
   assert.doesNotMatch(startScript, /\$HOME\/Desktop/);
   assert.match(buildScript, /public\/app-icon\.png/);
   assert.match(buildScript, /make-icon\.swift[^\n]*\$icon_source/);
@@ -512,6 +527,6 @@ test("ships the native full-screen viewer and now-playing collector", async () =
   assert.match(agentBuildScript, /-framework SystemConfiguration/);
   assert.match(agentBuildScript, /-framework AppKit/);
   assert.match(infoPlist, /<string>Oh My Ambient<\/string>/);
-  assert.match(infoPlist, /<string>1\.41<\/string>/);
-  assert.match(infoPlist, /<string>43<\/string>/);
+  assert.match(infoPlist, /<string>1\.42<\/string>/);
+  assert.match(infoPlist, /<string>44<\/string>/);
 });

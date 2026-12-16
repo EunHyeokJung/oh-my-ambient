@@ -1,98 +1,90 @@
 <p align="center">
-  <img src="public/app-icon.png" width="144" height="144" alt="Oh My Ambient app icon" />
+  <img src="public/app-icon.png" width="100" height="100" alt="" />
 </p>
 
 # Oh My Ambient
 
-[![CI](https://github.com/EunHyeokJung/oh-my-ambient/actions/workflows/ci.yml/badge.svg)](https://github.com/EunHyeokJung/oh-my-ambient/actions/workflows/ci.yml)
+A macOS dashboard for the desk. Keep a clock, a focus timer, music controls and system gauges in view, then move the pointer away to hide the toolbar.
 
-Oh My Ambient is a customizable, local-first ambient dashboard for macOS. It combines a React interface with a native Swift collector and an AppKit + WKWebView desktop shell—without requiring Chrome, Plash, or an embedded music website.
+![Oh My Ambient in full screen with clocks, Seoul weather, Bluetooth batteries, a stock chart, music controls, system gauges and a Pomodoro timer](media/dashboard.webp)
 
-> The project is source-first and currently does not provide a notarized binary release. Build the app locally after reviewing the code and installation script.
+*The screenshot uses sample data. The interface is available in English and Korean.*
 
-## Features
+## Build on a Mac
 
-- Analog and digital clocks, date, weather, stocks, world clocks, photo, and timer widgets
-- CPU, RAM, GPU, battery, temperature, network, storage, and Bluetooth device metrics
-- macOS Now Playing metadata and media controls, optimized for YouTube Music
-- Drag, resize, pin, automatic arrangement, responsive layouts, and per-widget settings
-- English and Korean interfaces with first-run onboarding
-- Gradient, solid-color, and custom backgrounds
-- Local persistence for layouts and settings; photos stay in IndexedDB on the Mac
-- Automatic sampling slowdown when the dashboard is not active
-
-## Requirements
-
-- macOS 13 or later
-- Node.js 22.13 or later and npm
-- Xcode Command Line Tools (`xcode-select --install`)
-
-The native metrics collector is macOS-only. The web build can render elsewhere, but hardware metrics and macOS app integration will be unavailable.
-
-## Build and install
+The source build requires macOS 13 or later, Xcode Command Line Tools, Node.js 22.13 or later and npm. Run these commands from the repository root.
 
 ```sh
 npm ci
-npm run check
-npm run install:app
+npm run build:app
+open "build/Oh My Ambient.app"
 ```
 
-`npm run install:app` builds the React UI and Swift collector, installs `Oh My Ambient.app` in `/Applications`, and recreates a Finder Alias named `Oh My Ambient` on the Desktop. It replaces an existing app at that path, so review [`scripts/build-shortcut.sh`](scripts/build-shortcut.sh) before running it.
+The build creates an ad hoc signed app for the current Mac architecture. No notarized binary is provided. Copies share local data and a port. Opening a second copy brings the running app forward. Quit it first to switch builds.
 
-The local build is ad-hoc signed for personal use. It is not notarized for redistribution.
+**Optional installation** — `npm run install:app` rebuilds the app and copies it to `/Applications`. It can replace an existing Oh My Ambient bundle there. The [copy script](scripts/copy-app.sh) checks the bundle identity and stages a verified copy first. Your Desktop items are left untouched.
 
-To build individual parts without installing the app:
+## Set up a dashboard
+
+Choose a language, a background and a starting layout. The widget gallery includes 17 types.
+
+| Group | Widgets |
+| --- | --- |
+| Time | Analog clock, digital clock, date, world clock, stopwatch or Pomodoro timer |
+| Desk | Weather, stocks, music, photo |
+| Mac | CPU, GPU, memory, battery, temperature, network, storage, Bluetooth devices |
+
+Each window size has its own layout. Small tiles prioritize the main reading. Hover over a small tile and use the expand button to see its details and controls. Press Escape to return to the saved layout.
+
+| Action | Control |
+| --- | --- |
+| Edit the layout | Choose **Edit widgets**, start dragging, or hold a widget for one second |
+| Move or resize | Drag the card or its bottom-right handle. In edit mode, use arrow keys to move and Shift with arrow keys to resize |
+| Pin or remove | Hover over a widget in edit mode or focus it with the keyboard |
+| Change content, density or style | Right-click a widget or press Shift+F10 with the widget focused |
+| Cancel a drag or close a panel | Escape |
+| Undo a layout change | Command+Z in edit mode, up to 20 steps per layout |
+| Open a companion app | Double-click a supported widget |
+| Toggle full screen or quit | Control+Command+F or Command+Q |
+
+## How it works
+
+The [AppKit launcher](native/DesktopDashboardLauncher) hosts a local React build in WKWebView. A [Swift collector](native/DesktopDashboardAgent) serves the interface and a fixed set of API routes at `127.0.0.1:49231`. Node.js is only needed for development and builds.
+
+- The dashboard shares a single status request across widgets. Only the selected sensors run. A change to one metric updates the widgets that display it. The collector limits system samples to once every two seconds, Now Playing to once a second and Bluetooth to once every eight seconds. Hidden documents stop polling.
+- Timers update at one-second boundaries while visible. Hidden timers schedule only alarms and phase changes. Daily totals use the Mac’s local midnight.
+- Layouts, settings and timer state use local storage. Photos use IndexedDB. Hardware readings depend on the Mac model. Playback relies on the private macOS MediaRemote framework and can vary by player and OS version.
+- The music widget reuses a local script process for up to 30 readings. This trades some resident memory for fewer process launches and artwork conversions. The helper exits after three seconds without a request or after a reading with resident memory above 48 MiB. Playback controls still run as separate commands.
+- The [layout engine](components/widgetLayout.ts) works in grid cells. A drag uses the same grid throughout the gesture. The active card follows the pointer, and neighboring cards update when the drop position changes.
+
+## Network access
+
+| Feature | Destination and data |
+| --- | --- |
+| Weather | [Open-Meteo](https://open-meteo.com/) receives fixed Seoul coordinates. Forecasts are cached for 15 minutes. |
+| Stocks | [Yahoo Finance](https://finance.yahoo.com/) receives the selected symbol from a fixed list. Quotes are cached for five minutes. |
+| Music | Embedded artwork is used locally. Optional artwork search sends the track title, artist and album to Apple’s iTunes Search service and downloads the matching image. |
+
+Artwork search is **off by default**. To opt in, quit the app, run the command below and reopen it. Use `false` to turn it off again.
 
 ```sh
-npm run build:local   # React SPA → local-dist/
-npm run build:agent   # Swift collector → build/
-npm test              # web build, rendered HTML checks, and logic tests
+defaults write com.austinjung.desktop-dashboard AllowArtworkLookup -bool true
 ```
-
-## Usage
-
-Open `/Applications/Oh My Ambient.app` or its Desktop Alias. The app starts a loopback-only collector and displays the dashboard in its own macOS window. Control+Command+F toggles full screen, and Command+Q closes the app and collector.
-
-Move the pointer to reveal the top controls. Choose **Edit Widgets**, hold a widget for one second, or drag it to enter edit mode. Right-click a widget to edit its content, independent style, theme, or removal options. Double-clicking a widget opens its corresponding macOS app or System Settings pane when available.
-
-## Architecture
-
-| Area | Responsibility |
-|---|---|
-| `components/`, `app/`, `local/` | React dashboard, widget behavior, local and web entry points |
-| `native/DesktopDashboardAgent/` | System metrics, Now Playing, local HTTP API, and static SPA serving |
-| `native/DesktopDashboardLauncher/` | AppKit window, WKWebView, and collector lifecycle |
-| `scripts/` | Swift build, app bundle creation, and local installation |
-| `tests/` | Layout, persistence, interaction, and rendered HTML regression checks |
-
-The local server binds only to `127.0.0.1:49231`. It validates the loopback authority and browser origin before routing requests, and React reaches native functionality through allow-listed local API routes rather than executing system commands directly.
-
-## Privacy and network access
-
-System metrics, connected-device information, photos, music state, and dashboard settings remain on the Mac. The app makes these external requests only for features that need them:
-
-- Open-Meteo for Seoul weather
-- Yahoo Finance chart API for allow-listed stock symbols, cached for five minutes
-- Apple iTunes Search for fallback album artwork, using the current track title, artist, and album
-
-No account tokens or secrets are stored in the repository or browser storage. See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 ## Development
 
 ```sh
-npm ci
-npm run lint
-npm run typecheck
-npm test
-npm run build:local
-npm run build:agent
-npm run build:launcher
+npm run check
+npx playwright install webkit
+npm run test:ui
+npm run build:app
+npm run test:package
 ```
 
-Generated directories such as `build/`, `local-dist/`, `dist/`, `.next/`, and `.vinext/` must not be committed. Changes that affect saved widget settings should preserve existing local data or include a migration.
+With Google Chrome installed, run `npm run benchmark:ui` after `npm run build:local`. Pass two local build folders to compare them, for example `npm run benchmark:ui -- ../previous/local-dist local-dist`. The benchmark alternates builds over three rounds with 17 widgets, simulated status data, a 12-second visible period and a 120-refresh stress test. It reports Chrome main-thread time, script time, layout time and JavaScript heap after garbage collection. Native memory and WKWebView performance require separate measurements.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, [DESIGN.md](DESIGN.md) for interface guidelines, and [ROADMAP.md](ROADMAP.md) for deferred work.
+The UI suite uses synthetic responses and intercepts requests before they reach the network or a running collector. Package tests use a temporary destination. See the [contribution guide](CONTRIBUTING.md), [design guidelines](DESIGN.md), [security policy](SECURITY.md) and [roadmap](ROADMAP.md).
 
 ## License
 
-Oh My Ambient is available under the [MIT License](LICENSE). Parts of the native metric collection are derived from the MIT-licensed [Stats](https://github.com/exelban/stats) project; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). The collector includes work derived from [Stats](https://github.com/exelban/stats). See [third-party notices](THIRD_PARTY_NOTICES.md) for credits and licenses.
