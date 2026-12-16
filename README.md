@@ -1,77 +1,117 @@
+<h1 align="center">
+  <img src="media/cover.webp" width="100%" alt="Oh My Ambient — A customizable dashboard for macOS">
+</h1>
+
 <p align="center">
-  <img src="public/app-icon.png" width="100" height="100" alt="" />
+  <a href="#get-started"><strong>Setup</strong></a> &nbsp;·&nbsp;
+  <a href="#widgets">Widgets</a> &nbsp;·&nbsp;
+  <a href="#controls">Controls</a> &nbsp;·&nbsp;
+  <a href="#privacy">Privacy</a>
 </p>
 
-# Oh My Ambient
+**Oh My Ambient** puts a focus timer, music controls and Mac activity on one screen. Arrange any of 17 widgets in a window or full screen. The toolbar fades away after two seconds of inactivity.
 
-A macOS dashboard for the desk. Keep a clock, a focus timer, music controls and system gauges in view, then move the pointer away to hide the toolbar.
+![A ten-widget dashboard with an analog clock, Seoul forecast, Bluetooth batteries, date, stock chart, music controls, CPU, GPU, memory and Pomodoro timer](media/dashboard.webp)
 
-![Oh My Ambient in full screen with clocks, Seoul weather, Bluetooth batteries, a stock chart, music controls, system gauges and a Pomodoro timer](media/dashboard.webp)
+<p align="center"><sub>Default layout with sample data</sub></p>
 
-*The screenshot uses sample data. The interface is available in English and Korean.*
+## Get started
 
-## Build on a Mac
-
-The source build requires macOS 13 or later, Xcode Command Line Tools, Node.js 22.13 or later and npm. Run these commands from the repository root.
+Build on **macOS 13 or later** with Xcode Command Line Tools, Node.js 22.13 or later, and npm. Quit any running copy of Oh My Ambient before opening a different build.
 
 ```sh
+git clone https://github.com/EunHyeokJung/oh-my-ambient.git
+cd oh-my-ambient
 npm ci
 npm run build:app
 open "build/Oh My Ambient.app"
 ```
 
-The build creates an ad hoc signed app for the current Mac architecture. No notarized binary is provided. Copies share local data and a port. Opening a second copy brings the running app forward. Quit it first to switch builds.
+On first launch, choose **English** or **Korean**, then pick a background. Keep the ten default widgets for the layout above or choose your own set. Select **Open dashboard** to finish.
 
-**Optional installation** — `npm run install:app` rebuilds the app and copies it to `/Applications`. It can replace an existing Oh My Ambient bundle there. The [copy script](scripts/copy-app.sh) checks the bundle identity and stages a verified copy first. Your Desktop items are left untouched.
+<details>
+<summary><strong>Install in Applications or replace an existing copy</strong></summary>
 
-## Set up a dashboard
+Quit the app, then run this command from the repository root.
 
-Choose a language, a background and a starting layout. The widget gallery includes 17 types.
+```sh
+npm run install:app
+```
 
-| Group | Widgets |
+The [installer](scripts/copy-app.sh) rebuilds the app, verifies its signature and bundle identity, and replaces the matching copy in `/Applications`. It leaves Desktop items untouched. All copies share local settings and a single port. Opening a second copy brings the running one forward.
+
+The build uses ad hoc signing and targets the current Mac’s architecture. No notarized download is available.
+
+</details>
+
+## Widgets
+
+[![Six styles shown side by side — California, Flip Board, Bauhaus, Terminal, Orbit and a Chronograph timer](media/styles.webp)](media/all-styles.webp)
+
+[Browse all 20 clock faces and 8 timer styles](media/all-styles.webp) · Right-click a clock or timer to preview a different style.
+
+| Collection | Widgets |
 | --- | --- |
-| Time | Analog clock, digital clock, date, world clock, stopwatch or Pomodoro timer |
-| Desk | Weather, stocks, music, photo |
+| Time & focus | Analog clock, digital clock, world clock, date, timer with stopwatch and Pomodoro modes |
+| At the desk | Music, photo, Seoul weather, stocks |
 | Mac | CPU, GPU, memory, battery, temperature, network, storage, Bluetooth devices |
 
-Each window size has its own layout. Small tiles prioritize the main reading. Hover over a small tile and use the expand button to see its details and controls. Press Escape to return to the saved layout.
+Wide, compact and narrow windows each remember their own layout. Pin a widget to keep it in place. To see more detail without resizing a small widget, hover over it and select **Expand**. Press <kbd>Esc</kbd> to return to the saved layout.
 
-| Action | Control |
+## Controls
+
+Choose **Edit widgets**, drag a widget, or hold it for one second to start editing. Press <kbd>Esc</kbd> during a drag to cancel it.
+
+| Action | Pointer | Keyboard |
+| --- | --- | --- |
+| Move a widget | Drag the widget | Arrow keys |
+| Resize a widget | Drag the bottom-right handle | <kbd>Shift</kbd> + arrow keys |
+| Open the widget menu | Right-click | <kbd>Shift</kbd> + <kbd>F10</kbd> |
+| Undo a layout edit | Select **Undo** | <kbd>⌘</kbd> + <kbd>Z</kbd> |
+
+Focus a widget in edit mode to move or resize it with the keyboard. Each layout keeps up to 20 undo steps.
+
+- **Open a Mac app** by double-clicking a supported widget. For example, double-click CPU to open Activity Monitor.
+- **Toggle full screen** with <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>F</kbd>. Quit with <kbd>⌘</kbd> + <kbd>Q</kbd>.
+
+## Privacy
+
+Layouts, settings, timers, photos and hardware readings stay on the Mac. Three features can make external requests.
+
+| Feature | What leaves the Mac |
 | --- | --- |
-| Edit the layout | Choose **Edit widgets**, start dragging, or hold a widget for one second |
-| Move or resize | Drag the card or its bottom-right handle. In edit mode, use arrow keys to move and Shift with arrow keys to resize |
-| Pin or remove | Hover over a widget in edit mode or focus it with the keyboard |
-| Change content, density or style | Right-click a widget or press Shift+F10 with the widget focused |
-| Cancel a drag or close a panel | Escape |
-| Undo a layout change | Command+Z in edit mode, up to 20 steps per layout |
-| Open a companion app | Double-click a supported widget |
-| Toggle full screen or quit | Control+Command+F or Command+Q |
+| Weather | Fixed Seoul coordinates go to [Open-Meteo](https://open-meteo.com/). Forecasts are cached for 15 minutes. |
+| Stocks | The selected symbol goes to [Yahoo Finance](https://finance.yahoo.com/). Quotes are cached for five minutes. |
+| Album art | **Off by default.** If enabled and artwork is missing, the app sends the title, artist and album to Apple’s iTunes Search service and downloads the matching image. |
 
-## How it works
+<details>
+<summary>Enable or disable album art search</summary>
 
-The [AppKit launcher](native/DesktopDashboardLauncher) hosts a local React build in WKWebView. A [Swift collector](native/DesktopDashboardAgent) serves the interface and a fixed set of API routes at `127.0.0.1:49231`. Node.js is only needed for development and builds.
-
-- The dashboard shares a single status request across widgets. Only the selected sensors run. A change to one metric updates the widgets that display it. The collector limits system samples to once every two seconds, Now Playing to once a second and Bluetooth to once every eight seconds. Hidden documents stop polling.
-- Timers update at one-second boundaries while visible. Hidden timers schedule only alarms and phase changes. Daily totals use the Mac’s local midnight.
-- Layouts, settings and timer state use local storage. Photos use IndexedDB. Hardware readings depend on the Mac model. Playback relies on the private macOS MediaRemote framework and can vary by player and OS version.
-- The music widget reuses a local script process for up to 30 readings. This trades some resident memory for fewer process launches and artwork conversions. The helper exits after three seconds without a request or after a reading with resident memory above 48 MiB. Playback controls still run as separate commands.
-- The [layout engine](components/widgetLayout.ts) works in grid cells. A drag uses the same grid throughout the gesture. The active card follows the pointer, and neighboring cards update when the drop position changes.
-
-## Network access
-
-| Feature | Destination and data |
-| --- | --- |
-| Weather | [Open-Meteo](https://open-meteo.com/) receives fixed Seoul coordinates. Forecasts are cached for 15 minutes. |
-| Stocks | [Yahoo Finance](https://finance.yahoo.com/) receives the selected symbol from a fixed list. Quotes are cached for five minutes. |
-| Music | Embedded artwork is used locally. Optional artwork search sends the track title, artist and album to Apple’s iTunes Search service and downloads the matching image. |
-
-Artwork search is **off by default**. To opt in, quit the app, run the command below and reopen it. Use `false` to turn it off again.
+Embedded artwork works locally. To enable online lookup, quit the app, run the following command and reopen it. Replace `true` with `false` to disable lookup.
 
 ```sh
 defaults write com.austinjung.desktop-dashboard AllowArtworkLookup -bool true
 ```
 
+</details>
+
 ## Development
+
+The [AppKit launcher](native/DesktopDashboardLauncher) displays a local React build in WKWebView. A [Swift agent](native/DesktopDashboardAgent) serves the UI and API on `127.0.0.1:49231`. The built app runs without Node.js.
+
+<details>
+<summary><strong>Layout, sampling and storage</strong></summary>
+
+- The [layout engine](components/widgetLayout.ts) holds the grid steady during a drag. The [gesture handler](components/useWidgetGesture.ts) moves the active card with the pointer and updates neighbors when the drop target changes.
+- Widgets share a [status request](components/statusStore.ts) and subscribe to the values they display. The agent reads only requested sensors. Minimum sample intervals are one second for Now Playing, two seconds for system metrics and eight seconds for Bluetooth. Hardware support varies by Mac.
+- Hidden dashboards stop polling. Timers still schedule alarms and phase changes. Daily totals reset at local midnight.
+- The music widget uses the private macOS MediaRemote framework. Support varies by player and macOS version. The [playback helper](native/DesktopDashboardAgent/PlaybackSampler.swift) handles up to 30 reads per process and exits after three idle seconds or a reading above 48 MiB of resident memory.
+- WebKit stores layouts, settings and timer state in local storage. Photos use IndexedDB.
+
+</details>
+
+<details>
+<summary><strong>Run checks and compare builds</strong></summary>
 
 ```sh
 npm run check
@@ -81,10 +121,16 @@ npm run build:app
 npm run test:package
 ```
 
-With Google Chrome installed, run `npm run benchmark:ui` after `npm run build:local`. Pass two local build folders to compare them, for example `npm run benchmark:ui -- ../previous/local-dist local-dist`. The benchmark alternates builds over three rounds with 17 widgets, simulated status data, a 12-second visible period and a 120-refresh stress test. It reports Chrome main-thread time, script time, layout time and JavaScript heap after garbage collection. Native memory and WKWebView performance require separate measurements.
+The UI suite uses sample responses and intercepts network requests. Package tests use a temporary directory.
 
-The UI suite uses synthetic responses and intercepts requests before they reach the network or a running collector. Package tests use a temporary destination. See the [contribution guide](CONTRIBUTING.md), [design guidelines](DESIGN.md), [security policy](SECURITY.md) and [roadmap](ROADMAP.md).
+With Chrome installed, run `npm run benchmark:ui` after `npm run build:local`. To compare two builds, run `npm run benchmark:ui -- ../previous/local-dist local-dist`.
+
+The benchmark alternates builds over three rounds with 17 widgets, a 12-second visible period and a 120-refresh stress test. It reports Chrome main-thread, script and layout time, plus JavaScript heap after garbage collection. Native memory use and WKWebView performance require separate measurements.
+
+</details>
+
+[Contributing](CONTRIBUTING.md) · [Design guidelines](DESIGN.md) · [Security](SECURITY.md) · [Roadmap](ROADMAP.md)
 
 ## License
 
-[MIT](LICENSE). The collector includes work derived from [Stats](https://github.com/exelban/stats). See [third-party notices](THIRD_PARTY_NOTICES.md) for credits and licenses.
+[MIT](LICENSE). Parts of the collector are derived from [Stats](https://github.com/exelban/stats). See [third-party notices](THIRD_PARTY_NOTICES.md) for credits and licenses.
